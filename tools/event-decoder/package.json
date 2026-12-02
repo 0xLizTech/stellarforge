@@ -1,0 +1,24 @@
+{
+  "name": "@stellarforge-protocol/event-decoder",
+  "version": "0.1.0",
+  "description": "StellarForge Diagnostic Event Decoder",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "sforge-decode": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.0.0",
+    "chalk": "^5.3.0",
+    "commander": "^11.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.3.3",
+    "vitest": "^5.1.2"
+  }
+}
