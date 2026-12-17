@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `tranche`: added senior-first yield, junior-first loss impairment, compliance-gated deposits, pause, and seniority-based wind-down (#299, #300, #304, #305).
+
 <!--
 Entry template (include only applicable sections in each release):
 ### Added
