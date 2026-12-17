@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `tranche`: added oracle-backed class NAV, stable events, dual-authorized admin rotation, and 100,000-case conservation coverage (#303, #306, #307, #308).
+
 <!--
 Entry template (include only applicable sections in each release):
 ### Added
