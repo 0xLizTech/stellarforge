@@ -7,6 +7,8 @@
 //! that each contract is independently deployable, and this crate is a
 //! compile-time library, never a deployed contract.
 
+pub mod migration;
 pub mod storage;
 
+pub use migration::{read_schema_version, write_schema_version, SCHEMA_VERSION_KEY};
 pub use storage::{extend_instance, extend_persistent};

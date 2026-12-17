@@ -194,6 +194,11 @@ VAULT_ID=$(deploy_contract "vault" \
   --admin "$ADMIN" \
   --config "$VAULT_CONFIG")
 
+YIELD_DISTRIBUTOR_ADMIN="${YIELD_DISTRIBUTOR_ADMIN:-$ADMIN}"
+YIELD_DISTRIBUTOR_ID=$(deploy_contract "yield-distributor" \
+  "target/wasm32v1-none/release/yield_distributor.wasm" \
+  --admin "$YIELD_DISTRIBUTOR_ADMIN")
+
 echo "==> Writing $OUTPUT_FILE"
 jq -n \
   --arg network "$NETWORK" \
@@ -210,6 +215,8 @@ jq -n \
   --arg oracleSalt "$(derive_salt "oracle-adapter")" \
   --arg vault "$VAULT_ID" \
   --arg vaultSalt "$(derive_salt "vault")" \
+  --arg yieldDistributor "$YIELD_DISTRIBUTOR_ID" \
+  --arg yieldDistributorSalt "$(derive_salt "yield-distributor")" \
   '{
     network: $network,
     namespace: $namespace,
@@ -220,18 +227,20 @@ jq -n \
       compliance: { id: $compliance, salt: $compSalt },
       governance: { id: $governance, salt: $govSalt },
       oracleAdapter: { id: $oracleAdapter, salt: $oracleSalt },
-      vault: { id: $vault, salt: $vaultSalt }
+      vault: { id: $vault, salt: $vaultSalt },
+      yieldDistributor: { id: $yieldDistributor, salt: $yieldDistributorSalt }
     }
   }' > "$OUTPUT_FILE"
 
 echo ""
 echo "==> Deployment complete!"
-echo "    rwa-asset:      $RWA_ASSET_ID"
-echo "    registry:       $REGISTRY_ID"
-echo "    compliance:     $COMPLIANCE_ID"
-echo "    governance:     $GOVERNANCE_ID"
-echo "    oracle-adapter: $ORACLE_ID"
-echo "    vault:          $VAULT_ID"
+echo "    rwa-asset:         $RWA_ASSET_ID"
+echo "    registry:          $REGISTRY_ID"
+echo "    compliance:        $COMPLIANCE_ID"
+echo "    governance:        $GOVERNANCE_ID"
+echo "    oracle-adapter:    $ORACLE_ID"
+echo "    vault:             $VAULT_ID"
+echo "    yield-distributor: $YIELD_DISTRIBUTOR_ID"
 echo ""
 echo "==> Verifying on-chain bytecode provenance..."
 ./scripts/verify-deployment.sh "$OUTPUT_FILE" || true
