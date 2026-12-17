@@ -8,5 +8,7 @@
 //! compile-time library, never a deployed contract.
 
 pub mod storage;
+pub mod swap_guard;
 
 pub use storage::{extend_instance, extend_persistent};
+pub use swap_guard::{validate_swap_protection, SwapProtectionError};
