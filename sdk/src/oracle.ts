@@ -581,4 +581,43 @@ export class OracleAdapterClient extends ContractClient {
   async setPaused(admin: string, paused: boolean): Promise<TxResult> {
     return this.submit(await this.buildSetPausedTx(admin, paused), admin);
   }
+
+  /** Returns the pending admin address awaiting two-step handover acceptance, or `null`. */
+  async pendingAdmin(): Promise<string | null> {
+    const val = await this.simulateReadOnly("pending_admin", []);
+    const raw = scValToNative(val) as string | null | undefined;
+    return raw ?? null;
+  }
+
+  /** Builds a transaction proposing `newAdmin` as the next oracle administrator. */
+  async buildProposeAdminTx(admin: string, newAdmin: string): Promise<Transaction> {
+    return this.buildWriteTx(admin, "propose_admin", [
+      nativeToScVal(newAdmin, { type: "address" }),
+    ]);
+  }
+
+  /** Proposes `newAdmin` in step 1 of two-step admin handover. */
+  async proposeAdmin(admin: string, newAdmin: string): Promise<TxResult> {
+    return this.submit(await this.buildProposeAdminTx(admin, newAdmin), admin);
+  }
+
+  /** Builds a transaction for `pendingAdmin` to accept the proposed admin role. */
+  async buildAcceptAdminTx(pendingAdmin: string): Promise<Transaction> {
+    return this.buildWriteTx(pendingAdmin, "accept_admin", []);
+  }
+
+  /** Accepts the proposed admin role in step 2 of two-step admin handover. */
+  async acceptAdmin(pendingAdmin: string): Promise<TxResult> {
+    return this.submit(await this.buildAcceptAdminTx(pendingAdmin), pendingAdmin);
+  }
+
+  /** Builds a transaction for the current `admin` to cancel a pending admin handover. */
+  async buildCancelAdminTransferTx(admin: string): Promise<Transaction> {
+    return this.buildWriteTx(admin, "cancel_admin_transfer", []);
+  }
+
+  /** Cancels a pending two-step admin handover. */
+  async cancelAdminTransfer(admin: string): Promise<TxResult> {
+    return this.submit(await this.buildCancelAdminTransferTx(admin), admin);
+  }
 }
