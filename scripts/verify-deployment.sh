@@ -14,6 +14,7 @@ set -euo pipefail
 
 DEPLOY_FILE="${1:-deployed-contracts.json}"
 CHECKSUMS_FILE="${2:-target/wasm32v1-none/release/SHA256SUMS}"
+EXPECTED_ADMIN="${EXPECTED_ADMIN:-${3:-}}"
 
 if [[ ! -f "$DEPLOY_FILE" ]]; then
   echo "error: deployment file not found: $DEPLOY_FILE" >&2
@@ -58,6 +59,7 @@ for name in $CONTRACT_KEYS; do
     governance) WASM_NAME="governance.wasm" ;;
     oracleAdapter) WASM_NAME="oracle_adapter.wasm" ;;
     vault) WASM_NAME="vault.wasm" ;;
+    yieldDistributor) WASM_NAME="yield_distributor.wasm" ;;
     *) WASM_NAME="${name}.wasm" ;;
   esac
 
@@ -88,9 +90,17 @@ for name in $CONTRACT_KEYS; do
       OVERALL_STATUS=1
     fi
   else
-    # If network/fetch was mocked or offline, note accordingly
+    OVERALL_STATUS=1
     if [[ "$ACTUAL_HASH" == "FETCH_FAILED" ]]; then
       STATUS="UNREACHABLE"
+    fi
+  fi
+
+  # Optional on-chain admin check (#284)
+  if [[ -n "$EXPECTED_ADMIN" && "$STATUS" == "MATCH" ]]; then
+    ONCHAIN_ADMIN=$(stellar contract invoke --id "$ID" --network "$NETWORK" -- admin 2>/dev/null | tr -d '"' || echo "")
+    if [[ "$ONCHAIN_ADMIN" != "$EXPECTED_ADMIN" ]]; then
+      STATUS="ADMIN_ERR"
       OVERALL_STATUS=1
     fi
   fi
