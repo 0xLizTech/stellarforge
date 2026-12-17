@@ -1,0 +1,6 @@
+scenario,junior,mezzanine,senior,loss,expected_junior,expected_mezzanine,expected_senior,unabsorbed
+no-loss,10,20,70,0,10,20,70,0
+junior-only,20,20,60,10,10,20,60,0
+mezzanine-hit,10,20,70,15,0,15,70,0
+senior-hit,10,20,70,35,0,0,65,0
+total-default,10,20,70,120,0,0,0,20

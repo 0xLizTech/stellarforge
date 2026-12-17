@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `sdk`: added a typed `TrancheClient` covering reads, writes, errors, and events (#310).
+- `tooling`: added tranche deployment configuration, manifest output, and default scenario model (#309, #312).
+- `liquidity-pool-adapter`: added compliance-gated deposit and withdrawal forwarding (#318).
+
 <!--
 Entry template (include only applicable sections in each release):
 ### Added

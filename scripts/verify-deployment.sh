@@ -58,6 +58,7 @@ for name in $CONTRACT_KEYS; do
     governance) WASM_NAME="governance.wasm" ;;
     oracleAdapter) WASM_NAME="oracle_adapter.wasm" ;;
     vault) WASM_NAME="vault.wasm" ;;
+    tranche) WASM_NAME="tranche.wasm" ;;
     *) WASM_NAME="${name}.wasm" ;;
   esac
 
