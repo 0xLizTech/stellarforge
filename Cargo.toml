@@ -7,6 +7,7 @@ members = [
     "contracts/governance",
     "contracts/oracle-adapter",
     "contracts/vault",
+    "contracts/liquidity-pool-adapter",
     "tools/benchmark",
 ]
 exclude = ["contracts/vault/fuzz"]

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `contracts/liquidity-pool-adapter`: scaffolded an allowlisted, compliance-screened swap boundary (#317, #319).
+- `docs`: documented the AMM integration decision and tranche audit checklist (#315, #316).
+
 <!--
 Entry template (include only applicable sections in each release):
 ### Added
