@@ -1,0 +1,17 @@
+name: Protocol status page
+on:
+  pull_request:
+    paths: ["scripts/generate-status-page.mjs", "docs/status/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: node scripts/generate-status-page.mjs docs/status/manifest.example.json /tmp/status/index.html
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: /tmp/status }
