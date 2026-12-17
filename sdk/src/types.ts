@@ -56,6 +56,7 @@ export interface ContractAddresses {
   governance?: string;
   vault?: string;
   oracleAdapter?: string;
+  yieldDistributor?: string;
 }
 
 export interface TelemetryData {

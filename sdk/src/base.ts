@@ -19,7 +19,6 @@ import {
   TransactionExpiredError,
   TransactionOutcomeUnknownError,
 } from "./errors.js";
-import { TransactionExpiredError, TransactionOutcomeUnknownError } from "./errors.js";
 import { SilentLogger } from "./logger.js";
 import type { Logger } from "./logger.js";
 import {
