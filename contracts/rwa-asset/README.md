@@ -27,6 +27,7 @@ patterns) and [ADR-007](../../docs/architecture/007-governance-controlled-supply
 | `update_metadata(metadata)` | admin | Replace metadata; `decimals` is fixed, and a cap can only be tightened, never raised, removed or set below supply |
 | `propose_admin(new_admin)` / `accept_admin()` / `cancel_admin_transfer()` | admin / new_admin / admin | Two-step admin handover |
 | `set_compliance(compliance, min_level)` | admin | Point `mint`/`transfer`/`transfer_from` at a compliance contract, or `None` to disable screening |
+| `set_compliance_mode(mode)` | admin | Screen with `Plain` (default: the engine's `screen`, which may accept a KYC record or a proof) or `Zk` (`is_compliant_zk` only; the engine must implement it) |
 | `set_governance(governance)` | admin | Name the address that may approve loosening a supply cap, or `None` to disable loosening |
 | `propose_cap_increase(new_max_supply)` | admin | Propose raising (or removing) the supply cap |
 | `approve_cap_increase()` | governance | Finalize a pending cap increase; applies it through the same path as `update_metadata` |
@@ -36,7 +37,7 @@ patterns) and [ADR-007](../../docs/architecture/007-governance-controlled-supply
 | `set_holder_cap(cap)` | admin | Set an optional ceiling on the number of distinct holders (Reg D–style); `None` removes the cap (#146) |
 | `holder_count()` | — | Number of addresses currently holding a strictly positive balance (#146) |
 | `holder_count_cap()` | — | The configured holder ceiling, or `None` if uncapped (#146) |
-| `balance(owner)`, `allowance(owner, spender)`, `total_supply()`, `metadata()`, `metadata_version()`, `decimals()`, `name()`, `symbol()`, `admin()`, `pending_admin()`, `is_issuer(address)`, `paused()`, `compliance_contract()`, `min_compliance_level()`, `governance()`, `pending_cap_increase()`, `is_forced_transfer_role(address)` | — | Read-only queries |
+| `balance(owner)`, `allowance(owner, spender)`, `total_supply()`, `metadata()`, `metadata_version()`, `decimals()`, `name()`, `symbol()`, `admin()`, `pending_admin()`, `is_issuer(address)`, `paused()`, `compliance_contract()`, `min_compliance_level()`, `compliance_mode()`, `governance()`, `pending_cap_increase()`, `is_forced_transfer_role(address)` | — | Read-only queries |
 
 ## Errors (`RwaError`)
 
@@ -83,6 +84,7 @@ existing values never change meaning, and new ones are only ever appended.
 | `MetadataUpdated` | `update_metadata` and `approve_cap_increase`; carries the previous and new metadata in full and the new `metadata_version` (#149) |
 | `AdminTransferProposed`, `AdminTransferred`, `AdminTransferCancelled` | `propose_admin`, `accept_admin`, `cancel_admin_transfer` |
 | `ComplianceSet` | `set_compliance` |
+| `ComplianceModeSet` | `set_compliance_mode` |
 | `GovernanceSet` | `set_governance` (#148) |
 | `CapIncreaseProposed` | `propose_cap_increase` (#148) |
 | `CapIncreaseCancelled` | `cancel_cap_increase` (#148) |

@@ -6,6 +6,7 @@
 //! existing tooling can consume them unmodified: the operation name first,
 //! then the addresses involved, with the amount as the payload.
 
+use crate::ComplianceMode;
 use soroban_sdk::{contractevent, Address, Bytes};
 
 use crate::AssetMetadata;
@@ -135,6 +136,14 @@ pub struct AdminTransferCancelled {
 pub struct ComplianceSet {
     pub compliance: Option<Address>,
     pub min_level: u32,
+}
+
+/// Published by `set_compliance_mode`. Switching from `Zk` back to `Plain`
+/// widens who may hold the asset, so monitors should watch it.
+#[contractevent(topics = ["set_compliance_mode"], data_format = "single-value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ComplianceModeSet {
+    pub mode: ComplianceMode,
 }
 
 // ─── Supply cap governance (#148) ────────────────────────────────────────────

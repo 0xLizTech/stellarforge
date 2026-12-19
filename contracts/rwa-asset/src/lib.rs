@@ -4,13 +4,15 @@ mod compliance;
 mod error;
 mod events;
 
-pub use compliance::{ComplianceClient, ComplianceInterface};
+pub use compliance::{
+    ComplianceClient, ComplianceInterface, ZkComplianceClient, ZkComplianceInterface,
+};
 pub use error::RwaError;
 pub use events::{
     AdminTransferCancelled, AdminTransferProposed, AdminTransferred, Approve, Burn,
-    CapIncreaseCancelled, CapIncreaseProposed, ComplianceSet, ForcedTransfer, FrozenSet,
-    GovernanceSet, HolderCapSet, IssuerSet, LockupDateSet, MetadataUpdated, Mint, Paused, Transfer,
-    TransferFrom,
+    CapIncreaseCancelled, CapIncreaseProposed, ComplianceModeSet, ComplianceSet, ForcedTransfer,
+    FrozenSet, GovernanceSet, HolderCapSet, IssuerSet, LockupDateSet, MetadataUpdated, Mint,
+    Paused, Transfer, TransferFrom,
 };
 
 use stellarforge_common::{extend_instance, extend_persistent};
@@ -29,6 +31,8 @@ const PAUSED_KEY: Symbol = symbol_short!("PAUSED");
 const COMPLIANCE_KEY: Symbol = symbol_short!("COMPLY");
 /// Minimum verification level a party must hold to send or receive.
 const MIN_LEVEL_KEY: Symbol = symbol_short!("MINLVL");
+/// Which compliance route screening takes, absent meaning `ComplianceMode::Plain`.
+const COMPLIANCE_MODE_KEY: Symbol = symbol_short!("CMODE");
 /// Address authorized to approve loosening a supply cap, absent when no cap
 /// may be loosened at all (#148).
 const GOVERNANCE_KEY: Symbol = symbol_short!("GOV");
@@ -116,6 +120,19 @@ pub struct AssetMetadata {
 }
 
 // ─── Contract ─────────────────────────────────────────────────────────────────
+
+/// Which question the asset asks its compliance contract when screening.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComplianceMode {
+    /// The engine's standard screen (`screen`). The default. What it accepts
+    /// is the engine's policy: the `compliance` contract in this repository
+    /// accepts a KYC record or an unexpired proof-backed status.
+    Plain,
+    /// Only a proof-backed status (`is_compliant_zk`). A KYC record alone
+    /// does not pass.
+    Zk,
+}
 
 #[contract]
 pub struct RwaAssetContract;
@@ -873,6 +890,29 @@ impl RwaAssetContract {
         env.storage().instance().get(&MIN_LEVEL_KEY).unwrap_or(0)
     }
 
+    /// Chooses between plain and ZK screening. Admin only.
+    ///
+    /// The mode is independent of `set_compliance`: it persists if the engine
+    /// is replaced or removed, and has no effect while no engine is set.
+    ///
+    /// `Zk` requires an engine that implements `is_compliant_zk`. Against one
+    /// that does not, every screened call fails, so nothing moves until the
+    /// mode or the engine is changed.
+    pub fn set_compliance_mode(env: Env, mode: ComplianceMode) {
+        Self::require_admin(&env);
+        env.storage().instance().set(&COMPLIANCE_MODE_KEY, &mode);
+        extend_instance(&env);
+        events::ComplianceModeSet { mode }.publish(&env);
+    }
+
+    /// The screening mode in force.
+    pub fn compliance_mode(env: Env) -> ComplianceMode {
+        env.storage()
+            .instance()
+            .get(&COMPLIANCE_MODE_KEY)
+            .unwrap_or(ComplianceMode::Plain)
+    }
+
     // ── Supply Cap Governance (#148) ──────────────────────────────────────────
     //
     // `update_metadata` (above) only ever tightens a cap, enforcing PRD §10.2's
@@ -1067,8 +1107,15 @@ impl RwaAssetContract {
             return;
         };
         let min_level = Self::min_compliance_level(env.clone());
-        let client = ComplianceClient::new(env, &compliance);
-        if !client.screen(party, &min_level) {
+        let compliant = match Self::compliance_mode(env.clone()) {
+            ComplianceMode::Plain => {
+                ComplianceClient::new(env, &compliance).screen(party, &min_level)
+            }
+            ComplianceMode::Zk => {
+                ZkComplianceClient::new(env, &compliance).is_compliant_zk(party, &min_level)
+            }
+        };
+        if !compliant {
             panic_with_error!(env, RwaError::NotCompliant);
         }
     }
