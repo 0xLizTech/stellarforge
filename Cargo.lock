@@ -1505,6 +1505,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sforge-token"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+ "stellarforge-common",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1969,8 +1977,6 @@ name = "vault"
 version = "0.1.0"
 dependencies = [
  "compliance",
- "oracle-adapter",
- "rwa-asset",
  "soroban-sdk",
  "stellarforge-common",
 ]
