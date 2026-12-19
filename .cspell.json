@@ -9,6 +9,13 @@
     ".git/**"
   ],
   "words": [
+    "circom",
+    "circomlib",
+    "Circomspect",
+    "linkability",
+    "Veridise",
+    "Jubjub",
+    "keccak",
     "Soroban",
     "StellarForge",
     "stroop",

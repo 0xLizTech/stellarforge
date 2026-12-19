@@ -46,3 +46,8 @@ contract change that caused it to move. A diff that only touches entries for
 contracts/entry points outside the PR's own change is worth a second look
 before committing; it usually means the benchmark run picked up unrelated
 local state rather than the PR's own effect.
+
+## ZK verification latency
+
+`zk-verification-latency.md` records timing percentiles for proof verification
+against the 100 ms target, and how to reproduce them.
