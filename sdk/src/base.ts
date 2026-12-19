@@ -120,20 +120,6 @@ export abstract class ContractClient {
   /** Simulates `method` and returns its raw return value. Touches no ledger state. */
   protected async simulateReadOnly(method: string, args: xdr.ScVal[]): Promise<xdr.ScVal> {
     this.logger.debug(`simulateReadOnly: invoking ${method} with ${args.length} args`);
-    // A throwaway account is enough: a simulation is never submitted, so the
-    // source needs neither funding nor a real sequence number.
-    const dummyKeypair = Keypair.random();
-    const dummyAccount = new Account(dummyKeypair.publicKey(), "0");
-
-    const tx = new TransactionBuilder(dummyAccount, {
-      fee: BASE_FEE,
-      networkPassphrase: this.clientConfig.networkPassphrase,
-    })
-      .addOperation(this.contract.call(method, ...args))
-      .setTimeout(SIMULATION_TIMEOUT_SECONDS)
-      .build();
-
-    const simResult = await this.server.simulateTransaction(tx);
     const start = Date.now();
     let success = false;
     let err: unknown = undefined;
@@ -154,12 +140,8 @@ export abstract class ContractClient {
       const simResult = await this.server.simulateTransaction(tx);
 
       if (rpc.Api.isSimulationError(simResult)) {
-        throw new Error(`Simulation error: ${simResult.error}`);
+        throw this.mapSimulationError(simResult.error);
       }
-
-    if (rpc.Api.isSimulationError(simResult)) {
-      throw this.mapSimulationError(simResult.error);
-    }
       if (!simResult.result) {
         throw new Error(`No result returned from ${method}`);
       }

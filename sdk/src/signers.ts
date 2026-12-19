@@ -18,6 +18,7 @@ export class KeypairSigner implements Signer {
     return new KeypairSigner(Keypair.fromSecret(secret));
   }
 
+  /** Signs the transaction with the held keypair. */
   async signTransaction(transaction: Transaction, _networkPassphrase?: string): Promise<Transaction> {
     transaction.sign(this.keypair);
     return transaction;
@@ -54,6 +55,7 @@ export class FreighterSigner implements Signer {
     private readonly freighterSignTransaction: FreighterSignTransaction,
   ) {}
 
+  /** Asks the wallet to sign the transaction. */
   async signTransaction(
     transaction: Transaction,
     networkPassphrase: string,

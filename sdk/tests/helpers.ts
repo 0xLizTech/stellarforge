@@ -72,16 +72,16 @@ export function stubSimulation(response: unknown): Spy {
 }
 
 /** A successful simulation carrying `retval`. */
-export function succeeds(retval: xdr.ScVal): unknown {
-  return { latestLedger: 3, result: { retval, auth: [] } };
+export function succeeds(retval: xdr.ScVal): rpc.Api.SimulateTransactionResponse {
+  return { latestLedger: 3, result: { retval, auth: [] } } as unknown as rpc.Api.SimulateTransactionResponse;
 }
 
 /**
  * A failed simulation. `rpc.Api.isSimulationError` discriminates purely on the
  * presence of an `error` key, so that is what makes this a failure.
  */
-export function fails(message: string): unknown {
-  return { latestLedger: 3, error: message };
+export function fails(message: string): rpc.Api.SimulateTransactionResponse {
+  return { latestLedger: 3, error: message } as unknown as rpc.Api.SimulateTransactionResponse;
 }
 
 /**

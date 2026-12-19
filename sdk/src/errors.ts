@@ -61,6 +61,7 @@ export class InvalidAddressError extends Error {
   readonly address: string;
   readonly parameterName?: string | undefined;
 
+  /** Creates the error for a rejected address. */
   constructor(address: string, parameterName?: string) {
     super(
       `Invalid Stellar address "${address}"${parameterName ? ` for parameter "${parameterName}"` : ""}. Expected a valid G, C, or M address.`,
@@ -90,6 +91,7 @@ export class ContractError extends Error {
   /** Original error string returned by the RPC or host, when available. */
   readonly rawError?: string;
 
+  /** Creates a typed contract error from a decoded discriminant. */
   constructor(
     className: string,
     contract: string,
@@ -176,6 +178,7 @@ const RWA_ASSET_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class RwaAssetError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "RwaAssetError",
@@ -220,6 +223,7 @@ const COMPLIANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class ComplianceError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "ComplianceError",
@@ -262,6 +266,7 @@ const REGISTRY_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class RegistryError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "RegistryError",
@@ -328,6 +333,7 @@ const GOVERNANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class GovernanceError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "GovernanceError",
@@ -386,6 +392,7 @@ const ORACLE_ADAPTER_ERROR_NAMES: Readonly<Record<number, string>> = {
  * contract error code.
  */
 export class OracleAdapterError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "OracleAdapterError",
@@ -466,6 +473,7 @@ const VAULT_CONTRACT_ERROR_NAMES: Readonly<Record<number, string>> = {
  * code.
  */
 export class VaultContractError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "VaultContractError",

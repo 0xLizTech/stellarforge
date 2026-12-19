@@ -73,6 +73,7 @@ export interface TelemetryData {
   error?: unknown;
 }
 
+/** Receives telemetry for each read-only contract call. */
 export type TelemetryHook = (data: TelemetryData) => void;
 
 /** Complete shared configuration for StellarForge contract clients. */
@@ -84,6 +85,7 @@ export interface Signer {
   signTransaction(transaction: Transaction, networkPassphrase: string): Promise<Transaction>;
 }
 
+/** Connection settings and contract addresses shared by every client. */
 export interface StellarForgeConfig extends NetworkConfig {
   contracts: ContractAddresses;
   /** Preferred transaction signer. Use `signerSecret` only for legacy server-side configurations. */

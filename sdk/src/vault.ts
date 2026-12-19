@@ -252,6 +252,7 @@ export interface AdminTransferredEvent {
   ledger: number;
 }
 
+/** A decoded vault fee event. */
 export interface FeeEvent {
   type: "fee";
   payer: string;
@@ -260,6 +261,7 @@ export interface FeeEvent {
   ledger: number;
 }
 
+/** A vault event the SDK does not decode. */
 export interface UnknownVaultEvent {
   type: "unknown";
   raw?: unknown;

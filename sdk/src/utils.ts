@@ -59,8 +59,7 @@ export function validateAddress(address: string, parameterName?: string): void {
   if (
     !isValidStellarAddress(address) &&
     !isValidContractId(address) &&
-    !isValidMuxedAddress(address) &&
-    !(typeof address === "string" && address.startsWith("M") && address.length === 69)
+    !isValidMuxedAddress(address)
   ) {
     throw new InvalidAddressError(address, parameterName);
   }
@@ -241,6 +240,7 @@ export function truncateAddress(address: string, chars = 5): string {
 
 // ─── Event Pagination Helper (Issue #173) ──────────────────────────────────
 
+/** Options for {@link getEventsPaginated}. */
 export interface GetEventsPaginationOptions {
   startLedger: number;
   filters?: rpc.Server.GetEventsRequest["filters"];
@@ -265,12 +265,13 @@ export async function getEventsPaginated(
 
   while (allEvents.length < maxTotal) {
     const pageLimit = options.limit ? Math.min(options.limit, maxTotal - allEvents.length) : undefined;
-    const request: rpc.Server.GetEventsRequest = {
-      startLedger: options.startLedger,
-      filters: options.filters,
-      cursor,
-      limit: pageLimit,
+    // The RPC takes `startLedger` for the first page or `cursor` for later ones, never both.
+    const page = {
+      filters: options.filters ?? [],
+      ...(pageLimit !== undefined && { limit: pageLimit }),
     };
+    const request: rpc.Server.GetEventsRequest =
+      cursor === undefined ? { ...page, startLedger: options.startLedger } : { ...page, cursor };
 
     const res: rpc.Api.GetEventsResponse = await server.getEvents(request);
     if (!res.events || res.events.length === 0) {
