@@ -20,3 +20,14 @@ pub trait ComplianceInterface {
     /// happens inside a transfer, which is already paying for a ledger write.
     fn screen(env: Env, subject: Address, min_level: u32) -> bool;
 }
+
+/// The proof-backed query, used when the asset is in `ComplianceMode::Zk`.
+///
+/// Separate from [`ComplianceInterface`] so an engine that only does plain
+/// screening still satisfies that interface.
+#[contractclient(name = "ZkComplianceClient")]
+pub trait ZkComplianceInterface {
+    /// Returns true when `subject` holds an unexpired proof-backed status at
+    /// or above `min_level`.
+    fn is_compliant_zk(env: Env, subject: Address, min_level: u32) -> bool;
+}

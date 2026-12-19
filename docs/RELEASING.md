@@ -97,6 +97,7 @@ To independently verify that release WASM binaries match the audited source repo
    stellar contract build --manifest-path contracts/compliance/Cargo.toml
    stellar contract build --manifest-path contracts/governance/Cargo.toml
    stellar contract build --manifest-path contracts/oracle-adapter/Cargo.toml
+   stellar contract build --manifest-path contracts/zk-verifier/Cargo.toml
 
    cd target/wasm32v1-none/release
    sha256sum *.wasm
