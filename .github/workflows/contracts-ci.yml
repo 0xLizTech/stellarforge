@@ -111,6 +111,7 @@ jobs:
           stellar contract build --manifest-path contracts/compliance/Cargo.toml
           stellar contract build --manifest-path contracts/governance/Cargo.toml
           stellar contract build --manifest-path contracts/oracle-adapter/Cargo.toml
+          stellar contract build --manifest-path contracts/zk-verifier/Cargo.toml
           stellar contract build --manifest-path contracts/vault/Cargo.toml
 
       # Published with the artifacts, so the hash of a deployed contract's wasm
@@ -178,6 +179,7 @@ jobs:
           stellar contract build --manifest-path contracts/compliance/Cargo.toml
           stellar contract build --manifest-path contracts/governance/Cargo.toml
           stellar contract build --manifest-path contracts/oracle-adapter/Cargo.toml
+          stellar contract build --manifest-path contracts/zk-verifier/Cargo.toml
           mkdir -p build1
           cp target/wasm32v1-none/release/*.wasm build1/
           cd build1 && sha256sum *.wasm > SHA256SUMS_BUILD1.txt
@@ -192,6 +194,7 @@ jobs:
           stellar contract build --manifest-path contracts/compliance/Cargo.toml
           stellar contract build --manifest-path contracts/governance/Cargo.toml
           stellar contract build --manifest-path contracts/oracle-adapter/Cargo.toml
+          stellar contract build --manifest-path contracts/zk-verifier/Cargo.toml
           mkdir -p build2
           cp target/wasm32v1-none/release/*.wasm build2/
           cd build2 && sha256sum *.wasm > SHA256SUMS_BUILD2.txt
