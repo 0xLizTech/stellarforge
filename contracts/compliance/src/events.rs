@@ -68,6 +68,33 @@ pub struct Paused {
     pub paused: bool,
 }
 
+/// Published by `submit_zk_proof` once the verifier accepts a proof and the
+/// subject's verified status is cached. Carries what a monitor needs without
+/// the proof itself: the level and the last ledger the status holds for.
+#[contractevent(topics = ["zk_verified"], data_format = "vec")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZkVerified {
+    #[topic]
+    pub subject: Address,
+    pub level: u32,
+    pub expires_ledger: u32,
+}
+
+/// Published by `revoke_zk` when a cached status existed and was removed.
+#[contractevent(topics = ["zk_revoked"], data_format = "single-value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZkRevoked {
+    #[topic]
+    pub subject: Address,
+}
+
+/// Published by `set_zk_verifier`.
+#[contractevent(topics = ["zk_verifier_set"], data_format = "single-value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ZkVerifierSet {
+    pub verifier: Address,
+}
+
 /// Published by `cancel_admin_transfer`.
 #[contractevent(topics = ["cancel_admin_transfer"], data_format = "single-value")]
 #[derive(Clone, Debug, Eq, PartialEq)]

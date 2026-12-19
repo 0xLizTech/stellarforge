@@ -9,18 +9,24 @@ mod events;
 pub use error::ComplianceError;
 pub use events::{
     AdminTransferCancelled, AdminTransferProposed, AdminTransferred, JurisdictionDeniedSet,
-    KycRevoked, KycSet, Paused,
+    KycRevoked, KycSet, Paused, ZkRevoked, ZkVerified, ZkVerifierSet,
 };
 
 use soroban_sdk::{
-    contract, contractimpl, contracttype, panic_with_error, symbol_short, Address, Env, String,
-    Symbol, Vec,
+    contract, contractimpl, contracttype, panic_with_error, symbol_short, vec, Address, BytesN,
+    Env, IntoVal, String, Symbol, Vec,
 };
-use stellarforge_common::{extend_instance, extend_persistent};
+use stellarforge_common::{extend_instance, extend_persistent, storage::DAY_IN_LEDGERS};
 
 const ADMIN_KEY: Symbol = symbol_short!("ADMIN");
 const PAUSED_KEY: Symbol = symbol_short!("PAUSED");
 const PENDING_ADMIN_KEY: Symbol = symbol_short!("PADMIN");
+const ZK_VERIFIER_KEY: Symbol = symbol_short!("ZKVER");
+
+/// Ledgers a cached ZK status outlives its expiry by in storage. The status
+/// stops counting at `expires_ledger` regardless; the margin only keeps the
+/// entry readable (not archived) through the ledger it expires on.
+const ZK_TTL_MARGIN: u32 = DAY_IN_LEDGERS;
 
 /// Highest verification level on the scale: 0 none, 1 basic, 2 full,
 /// 3 accredited.
@@ -41,6 +47,20 @@ pub enum DataKey {
     /// jurisdiction are blocked regardless of verification level. Absent
     /// (not merely `false`) is the default, unblocked state.
     JurisdictionDenied(String),
+    /// The cached result of a verified ZK compliance proof.
+    ZkStatus(Address),
+}
+
+/// A subject's verified status, cached from an accepted ZK proof.
+///
+/// Holds no identity: only the level the proof established and the last ledger
+/// sequence (inclusive) it holds for, which is the end of the proof's ledger
+/// window.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZkRecord {
+    pub level: u32,
+    pub expires_ledger: u32,
 }
 
 #[contracttype]
@@ -186,6 +206,118 @@ impl ComplianceContract {
 
     pub fn get_kyc(env: Env, subject: Address) -> Option<KycRecord> {
         env.storage().persistent().get(&DataKey::KycStatus(subject))
+    }
+
+    /// Sets the `zk-verifier` contract proofs are checked against. This
+    /// contract must also be allowed there as a consumer
+    /// (`ZkVerifierContract::set_consumer`), or `submit_zk_proof` is refused.
+    pub fn set_zk_verifier(env: Env, verifier: Address) {
+        Self::require_admin(&env);
+        env.storage().instance().set(&ZK_VERIFIER_KEY, &verifier);
+        extend_instance(&env);
+        events::ZkVerifierSet { verifier }.publish(&env);
+    }
+
+    pub fn zk_verifier(env: Env) -> Option<Address> {
+        env.storage().instance().get(&ZK_VERIFIER_KEY)
+    }
+
+    /// Establishes `subject`'s compliance from a zero-knowledge proof instead
+    /// of a plain KYC record (#368).
+    ///
+    /// The verifier checks the proof, its ledger window and its nullifier (see
+    /// the `zk-verifier` crate docs); on success the level it proved and the
+    /// end of its window are cached here, so later transfers screen against
+    /// the cache and carry no proof. That is the point of the expiry: the
+    /// status lapses by itself when the window closes, and the holder submits
+    /// a fresh proof to renew it.
+    ///
+    /// `subject` must authorize the call. The proof is bound to `subject`
+    /// inside the verifier, so another party cannot present it for their own
+    /// address, and requiring `subject`'s signature here stops a third party
+    /// consuming a proof's nullifier on the holder's behalf.
+    ///
+    /// A fresh proof replaces whatever status was cached, including a longer
+    /// or higher one. Holders who want to keep a higher level must not submit
+    /// a lower one.
+    pub fn submit_zk_proof(
+        env: Env,
+        subject: Address,
+        proof: BytesN<256>,
+        public_inputs: Vec<BytesN<32>>,
+    ) {
+        subject.require_auth();
+        Self::require_not_paused(&env);
+        let verifier: Address = match env.storage().instance().get(&ZK_VERIFIER_KEY) {
+            Some(v) => v,
+            None => panic_with_error!(&env, ComplianceError::ZkVerifierNotSet),
+        };
+
+        let (level, expires_ledger): (u32, u32) = env.invoke_contract(
+            &verifier,
+            &Symbol::new(&env, "verify_and_consume"),
+            vec![
+                &env,
+                env.current_contract_address().into_val(&env),
+                subject.clone().into_val(&env),
+                proof.into_val(&env),
+                public_inputs.into_val(&env),
+            ],
+        );
+        if level > MAX_LEVEL {
+            panic_with_error!(&env, ComplianceError::InvalidZkLevel);
+        }
+
+        let key = DataKey::ZkStatus(subject.clone());
+        env.storage().persistent().set(
+            &key,
+            &ZkRecord {
+                level,
+                expires_ledger,
+            },
+        );
+        let keep = expires_ledger
+            .saturating_sub(env.ledger().sequence())
+            .saturating_add(ZK_TTL_MARGIN);
+        env.storage().persistent().extend_ttl(&key, keep, keep);
+        extend_instance(&env);
+
+        events::ZkVerified {
+            subject,
+            level,
+            expires_ledger,
+        }
+        .publish(&env);
+    }
+
+    /// Returns true if `subject` has a cached ZK status at or above
+    /// `min_level` that has not expired.
+    ///
+    /// A pure query, and independent of KYC records: it answers only whether
+    /// a proof-backed status holds. `is_compliant` and `screen` accept either
+    /// route.
+    pub fn is_compliant_zk(env: Env, subject: Address, min_level: u32) -> bool {
+        Self::zk_holds(&env, &subject, min_level)
+    }
+
+    pub fn get_zk_status(env: Env, subject: Address) -> Option<ZkRecord> {
+        env.storage().persistent().get(&DataKey::ZkStatus(subject))
+    }
+
+    /// Removes `subject`'s cached ZK status before it expires.
+    ///
+    /// The counterpart of `revoke_kyc` for the proof route: without it an
+    /// admin could end a record-backed holder's access but not a proof-backed
+    /// one's, and the proof's window can be up to a week long. The consumed
+    /// nullifier stays spent, so the same proof cannot be resubmitted.
+    pub fn revoke_zk(env: Env, subject: Address) {
+        Self::require_admin(&env);
+        let key = DataKey::ZkStatus(subject.clone());
+        extend_instance(&env);
+        if env.storage().persistent().has(&key) {
+            env.storage().persistent().remove(&key);
+            events::ZkRevoked { subject }.publish(&env);
+        }
     }
 
     /// Block or unblock an entire jurisdiction, regardless of any individual
@@ -379,7 +511,27 @@ impl ComplianceContract {
         }
     }
 
+    fn zk_holds(env: &Env, subject: &Address, min_level: u32) -> bool {
+        let record: Option<ZkRecord> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ZkStatus(subject.clone()));
+        match record {
+            None => false,
+            Some(r) => r.level >= min_level && env.ledger().sequence() <= r.expires_ledger,
+        }
+    }
+
+    /// A subject is compliant if a KYC record satisfies the level, or a
+    /// proof-backed status does. The proof route is an alternative to the
+    /// record, not an addition to it, so it is consulted only when the record
+    /// route fails (and costs a transfer one extra read only then).
     fn evaluate(env: &Env, subject: Address, min_level: u32) -> bool {
+        Self::evaluate_record(env, subject.clone(), min_level)
+            || Self::zk_holds(env, &subject, min_level)
+    }
+
+    fn evaluate_record(env: &Env, subject: Address, min_level: u32) -> bool {
         let record: Option<KycRecord> =
             env.storage().persistent().get(&DataKey::KycStatus(subject));
 
