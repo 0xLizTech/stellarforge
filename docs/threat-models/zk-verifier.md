@@ -75,11 +75,13 @@ circuit shortens the exposure.
 
 ## Residual risks
 
-- **No real circuit or ceremony exists in this repository.** The test key in
-  `zk_verifier::testutils` is forgeable by design and must not be deployed. A
-  production deployment needs a circuit, an audited setup, and the Phase 4
-  specialist ZK audit the PRD calls for. Until then the contract's guarantees
-  are conditional on assumptions 1 and 2.
+- **No production setup exists.** The test key in `zk_verifier::testutils` is
+  forgeable by design and must not be deployed. The
+  [KYC circuit](../zk/kyc-circuit.md) is an unreviewed prototype with a
+  single-contributor development setup. A production deployment needs a
+  reviewed circuit, an audited setup, and the Phase 4 specialist ZK audit the
+  PRD calls for. Until then the contract's guarantees are conditional on
+  assumptions 1 and 2.
 - **Deny-list bypass.** The proof route does not consult
   `set_jurisdiction_denied`, since the jurisdiction is not visible to
   `compliance`. A denied jurisdiction must be excluded in the circuit or by
