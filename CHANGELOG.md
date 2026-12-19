@@ -138,6 +138,13 @@ Entry template (include only applicable sections in each release):
 - **BREAKING:** `rwa-asset::RwaError::NoPendingAdminTransfer` moves from discriminant `15` to `19`, and `compliance::ComplianceError::BatchTooLarge`/`NoPendingAdminTransfer` move from `6` to `7`/`8`. Both crates' error enums assigned the same numeric code to more than one variant (two in `rwa-asset`, three in `compliance`), which is a hard `E0081` compile error under the Rust version this workspace now builds with — found while adding `rwa-asset`'s new error variants for #148/#150. Moved rather than left colliding, since nothing has been deployed with the old values (ADR-003's discriminant freeze protects a *deployed* contract's clients, which none yet are). Also fixed, in the same two crates, a handful of files that failed to parse at all (duplicated `use`/`pub use` statements and a struct left without its closing brace) — both block `rwa-asset`'s own build via its `compliance` dev-dependency. Resolved the matching duplicate-discriminant and malformed-merge defects in `registry` (`NoPendingAdminTransfer` moved from `6` to `7`), `oracle-adapter` (`NoPendingAdminTransfer` moved from `14` to `15`), `governance` (`InvalidDepositAmount`, `NoPendingAdminTransfer`, `InvalidQuorum`, `InvalidPassThresholdBps`, and `DuplicateActiveProposal` assigned distinct discriminants `15`–`19`), and `tools/benchmark` so the full workspace compiles and passes `cargo clippy --workspace --all-targets --all-features -- -D warnings` and `cargo test --all --features testutils`.
 - **BREAKING:** `rwa-asset.set_compliance` refuses a `min_level` above `MAX_COMPLIANCE_LEVEL` (3), with `InvalidComplianceLevel` (#139). A compliance record's own `level` is already capped at the same scale in `ComplianceContract::set_kyc`, so a higher `min_level` could never be satisfied by any verified party: every transfer would silently and permanently fail `NotCompliant` until an admin reconfigured it. A caller already passing 0-3 is unaffected.
 
+### Added
+
+- `contracts/prototypes/groth16-verifier`: research prototype that verifies Groth16 proofs with the BN254 host functions, with measured costs and limits in `docs/zk/verifier-prototypes.md` (#358).
+- `contracts/prototypes/plonk-verifier`: research prototype that verifies snarkjs PLONK proofs, for comparison with Groth16 (#359).
+- ADR-012 proposing Groth16 as the Phase 4 proof system (#357).
+- `docs/zk/kyc-statement.md`: draft specification of the KYC circuit statement, awaiting cryptographic review (#361).
+
 ## [0.3.0] - 2026-09-14
 
 Adds operator methods and sponsored writes to the SDK. Nothing is removed or changed incompatibly from 0.2.0, and the contract interfaces are unchanged.
