@@ -205,6 +205,8 @@ export enum ComplianceErrorCode {
   ContractPaused = 6,
   BatchTooLarge = 7,
   NoPendingAdminTransfer = 8,
+  ZkVerifierNotSet = 9,
+  InvalidZkLevel = 10,
 }
 
 const COMPLIANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
@@ -216,6 +218,8 @@ const COMPLIANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
   [ComplianceErrorCode.ContractPaused]: "ContractPaused",
   [ComplianceErrorCode.BatchTooLarge]: "BatchTooLarge",
   [ComplianceErrorCode.NoPendingAdminTransfer]: "NoPendingAdminTransfer",
+  [ComplianceErrorCode.ZkVerifierNotSet]: "ZkVerifierNotSet",
+  [ComplianceErrorCode.InvalidZkLevel]: "InvalidZkLevel",
 };
 
 /**
@@ -485,6 +489,63 @@ export class VaultContractError extends ContractError {
   }
 }
 
+// ── ZK Verifier ───────────────────────────────────────────────────────────────
+
+/**
+ * Contract error discriminants matching `VerifierError` in
+ * `contracts/zk-verifier/src/error.rs`.
+ */
+export enum ZkVerifierErrorCode {
+  NotInitialized = 1,
+  InvalidVerifyingKey = 2,
+  MalformedInput = 3,
+  MalformedProof = 4,
+  InvalidWindow = 5,
+  ProofNotYetValid = 6,
+  ProofExpired = 7,
+  NullifierAlreadyUsed = 8,
+  InvalidProof = 9,
+  SubjectMismatch = 10,
+  UnauthorizedConsumer = 11,
+  NoPendingAdminTransfer = 12,
+  UnknownCircuit = 13,
+  DefaultCircuitRequired = 14,
+}
+
+const ZK_VERIFIER_ERROR_NAMES: Readonly<Record<number, string>> = {
+  [ZkVerifierErrorCode.NotInitialized]: "NotInitialized",
+  [ZkVerifierErrorCode.InvalidVerifyingKey]: "InvalidVerifyingKey",
+  [ZkVerifierErrorCode.MalformedInput]: "MalformedInput",
+  [ZkVerifierErrorCode.MalformedProof]: "MalformedProof",
+  [ZkVerifierErrorCode.InvalidWindow]: "InvalidWindow",
+  [ZkVerifierErrorCode.ProofNotYetValid]: "ProofNotYetValid",
+  [ZkVerifierErrorCode.ProofExpired]: "ProofExpired",
+  [ZkVerifierErrorCode.NullifierAlreadyUsed]: "NullifierAlreadyUsed",
+  [ZkVerifierErrorCode.InvalidProof]: "InvalidProof",
+  [ZkVerifierErrorCode.SubjectMismatch]: "SubjectMismatch",
+  [ZkVerifierErrorCode.UnauthorizedConsumer]: "UnauthorizedConsumer",
+  [ZkVerifierErrorCode.NoPendingAdminTransfer]: "NoPendingAdminTransfer",
+  [ZkVerifierErrorCode.UnknownCircuit]: "UnknownCircuit",
+  [ZkVerifierErrorCode.DefaultCircuitRequired]: "DefaultCircuitRequired",
+};
+
+/**
+ * Typed error raised when a `zk-verifier` contract call fails with a contract
+ * error code.
+ */
+export class ZkVerifierError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
+  constructor(code: number, rawError?: string) {
+    super(
+      "ZkVerifierError",
+      "zk-verifier",
+      code,
+      ZK_VERIFIER_ERROR_NAMES[code] ?? "Unknown",
+      rawError,
+    );
+  }
+}
+
 // ── Parsing & Dispatch ────────────────────────────────────────────────────────
 
 const CONTRACT_ERROR_REGEX = /Error\(Contract,\s*#(\d+)\)/;
@@ -526,6 +587,8 @@ export function mapContractError(
       return new OracleAdapterError(code, rawError);
     case "vault":
       return new VaultContractError(code, rawError);
+    case "zkVerifier":
+      return new ZkVerifierError(code, rawError);
     default:
       return new ContractError("ContractError", configKey, code, "Unknown", rawError);
   }

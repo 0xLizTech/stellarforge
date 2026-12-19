@@ -64,8 +64,17 @@ export interface ContractAddresses {
   vault?: string;
   oracleAdapter?: string;
   yieldDistributor?: string;
+  zkVerifier?: string;
 }
 
+/** A compliance status cached from an accepted ZK proof. */
+export interface ZkStatus {
+  level: number;
+  /** Last ledger sequence, inclusive, that the status holds for. */
+  expiresLedger: number;
+}
+
+/** Timing and outcome of one read-only contract call. */
 export interface TelemetryData {
   method: string;
   durationMs: number;

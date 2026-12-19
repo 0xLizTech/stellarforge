@@ -3,8 +3,11 @@ import { nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import type { Transaction } from "@stellar/stellar-sdk";
 
 import { ContractClient, hexToScVal } from "./base.js";
+import { ContractError, ZkVerifierError } from "./errors.js";
 import type { SponsoredTransaction } from "./sponsored.js";
-import type { AssetMetadata, KycRecord, StellarForgeConfig, TxResult } from "./types.js";
+import type { AssetMetadata, KycRecord, StellarForgeConfig, TxResult, ZkStatus } from "./types.js";
+import { zkProofArgs } from "./zk.js";
+import type { ZkProofSubmission } from "./zk.js";
 
 // ─── Struct codecs ────────────────────────────────────────────────────────────
 
@@ -589,5 +592,117 @@ export class ComplianceClient extends ContractClient {
   /** Removes the stored compliance record for `subject`. */
   async revokeKyc(admin: string, subject: string): Promise<TxResult> {
     return this.submit(await this.buildRevokeKycTx(admin, subject), admin);
+  }
+
+  // ── Zero-knowledge proof route ─────────────────────────────────────────────
+  //
+  // `compliance` passes a proof to `zk-verifier` and caches the level it
+  // proves. `isCompliant` above already accepts that status.
+
+  /**
+   * Whether `subject` holds an unexpired proof-backed status at or above
+   * `minLevel`, ignoring KYC records.
+   */
+  async isCompliantZk(subject: string, minLevel: 0 | 1 | 2 | 3): Promise<boolean> {
+    const result = await this.simulateReadOnly("is_compliant_zk", [
+      nativeToScVal(subject, { type: "address" }),
+      nativeToScVal(minLevel, { type: "u32" }),
+    ]);
+    return scValToNative(result) as boolean;
+  }
+
+  /** `subject`'s cached proof status, expired or not, or `null` when there is none. */
+  async getZkStatus(subject: string): Promise<ZkStatus | null> {
+    const result = await this.simulateReadOnly("get_zk_status", [
+      nativeToScVal(subject, { type: "address" }),
+    ]);
+    const native = scValToNative(result) as Record<string, number> | null | undefined;
+    if (native == null) {
+      return null;
+    }
+    return {
+      level: native["level"] as number,
+      expiresLedger: native["expires_ledger"] as number,
+    };
+  }
+
+  /** The verifier proofs are checked against, or `null` if none is set. */
+  async zkVerifier(): Promise<string | null> {
+    const result = await this.simulateReadOnly("zk_verifier", []);
+    return (scValToNative(result) as string | null | undefined) ?? null;
+  }
+
+  /**
+   * Builds a proof submission that `subject` signs and pays for.
+   *
+   * @throws {@link ZkVerifierError} when the verifier refuses the proof, or
+   *   {@link ComplianceError} when `compliance` itself refuses the call.
+   */
+  async buildSubmitZkProofTx(subject: string, proof: ZkProofSubmission): Promise<Transaction> {
+    const args = [nativeToScVal(subject, { type: "address" }), ...zkProofArgs(proof)];
+    try {
+      return await this.buildWriteTx(subject, "submit_zk_proof", args);
+    } catch (error) {
+      throw await this.attributeZkError(error);
+    }
+  }
+
+  /** Submits a proof for `subject`, who signs and pays. */
+  async submitZkProof(subject: string, proof: ZkProofSubmission): Promise<TxResult> {
+    return this.submit(await this.buildSubmitZkProofTx(subject, proof), subject);
+  }
+
+  /** `submit_zk_proof`, authorized by `subject` and paid for by `feeSource`. */
+  async buildSponsoredSubmitZkProofTx(
+    subject: string,
+    proof: ZkProofSubmission,
+    { feeSource }: { feeSource: string },
+  ): Promise<SponsoredTransaction> {
+    const args = [nativeToScVal(subject, { type: "address" }), ...zkProofArgs(proof)];
+    try {
+      return await this.buildSponsoredWriteTx(feeSource, "submit_zk_proof", args);
+    } catch (error) {
+      throw await this.attributeZkError(error);
+    }
+  }
+
+  /** Points `compliance` at a `zk-verifier` deployment. */
+  async buildSetZkVerifierTx(admin: string, verifier: string): Promise<Transaction> {
+    return this.buildWriteTx(admin, "set_zk_verifier", [
+      nativeToScVal(verifier, { type: "address" }),
+    ]);
+  }
+
+  /** Submits {@link buildSetZkVerifierTx}. */
+  async setZkVerifier(admin: string, verifier: string): Promise<TxResult> {
+    return this.submit(await this.buildSetZkVerifierTx(admin, verifier), admin);
+  }
+
+  /** Removes `subject`'s cached proof status before it expires. */
+  async buildRevokeZkTx(admin: string, subject: string): Promise<Transaction> {
+    return this.buildWriteTx(admin, "revoke_zk", [nativeToScVal(subject, { type: "address" })]);
+  }
+
+  /** Submits {@link buildRevokeZkTx}. */
+  async revokeZk(admin: string, subject: string): Promise<TxResult> {
+    return this.submit(await this.buildRevokeZkTx(admin, subject), admin);
+  }
+
+  /**
+   * A verifier error raised inside `submit_zk_proof` reaches the caller as a
+   * bare code, and the two contracts' codes overlap. The host's diagnostic
+   * events name the contract that raised it, so use them to pick the type.
+   */
+  private async attributeZkError(error: unknown): Promise<unknown> {
+    if (!(error instanceof ContractError) || error.rawError === undefined) {
+      return error;
+    }
+    // A failed lookup must not replace the error being reported.
+    const verifier =
+      this.clientConfig.contracts.zkVerifier ?? (await this.zkVerifier().catch(() => null));
+    const raisedByVerifier = `contract:${verifier}, topics:[error, Error(Contract, #${error.code})]`;
+    return verifier !== null && error.rawError.includes(raisedByVerifier)
+      ? new ZkVerifierError(error.code, error.rawError)
+      : error;
   }
 }
