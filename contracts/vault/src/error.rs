@@ -68,4 +68,8 @@ pub enum VaultError {
     MissingFeeRecipient = 28,
     /// The vault cannot receive its own underlying fee payments.
     InvalidFeeRecipient = 29,
+    /// `apply_fees` was called before the proposed change's timelock elapsed.
+    FeeChangeNotReady = 30,
+    /// `apply_fees` or `cancel_fee_change` was called with nothing proposed.
+    NoPendingFeeChange = 31,
 }

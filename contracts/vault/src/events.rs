@@ -122,7 +122,10 @@ pub struct ManagementFee {
     pub elapsed_secs: u64,
 }
 
-/// Updated fee rates and their shared revenue recipient.
+/// Updated fee rates and their shared revenue recipient, once a proposed
+/// change actually takes effect via `apply_fees` (issue #341). Deliberately
+/// kept distinct from `FeeChangeProposed`: an indexer watching for fees that
+/// are *live* should key on this event, not the proposal.
 #[contractevent(topics = ["fees_configured"], data_format = "map")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FeesConfigured {
@@ -130,4 +133,26 @@ pub struct FeesConfigured {
     pub redemption_bps: u32,
     pub management_bps: u32,
     pub recipient: Option<Address>,
+}
+
+/// Published by `set_fees` (now a proposal, not an immediate change — issue
+/// #341). `ready_at` is the ledger timestamp `apply_fees` becomes callable.
+#[contractevent(topics = ["fee_change_proposed"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeChangeProposed {
+    pub deposit_bps: u32,
+    pub redemption_bps: u32,
+    pub management_bps: u32,
+    pub recipient: Option<Address>,
+    pub ready_at: u64,
+}
+
+/// Published by `cancel_fee_change`, withdrawing a proposal before it takes
+/// effect — mirrors `RegistryContract::cancel_admin_transfer`'s shape.
+#[contractevent(topics = ["fee_change_cancelled"], data_format = "single-value")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FeeChangeCancelled {
+    pub deposit_bps: u32,
+    pub redemption_bps: u32,
+    pub management_bps: u32,
 }
