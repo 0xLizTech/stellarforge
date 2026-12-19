@@ -47,6 +47,12 @@
     "fractionalization",
     "unreviewed",
     "workstream",
-    "timelock"
+    "timelock",
+    "Groth",
+    "Circom",
+    "circomlib",
+    "snarkjs",
+    "Jubjub",
+    "forgeable"
   ]
 }

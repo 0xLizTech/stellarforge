@@ -1,0 +1,30 @@
+{
+  "name": "@stellarforge/zk-prover",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Off-chain proof generation for the StellarForge ZK compliance layer",
+  "license": "Apache-2.0",
+  "type": "commonjs",
+  "main": "src/index.js",
+  "bin": {
+    "zk-prover": "src/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/*.test.js",
+    "fixture": "node scripts/generate-fixture.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-base": "15.0.0",
+    "@zk-kit/eddsa-poseidon": "1.1.0",
+    "circom2": "0.2.23",
+    "circomlib": "2.0.5",
+    "poseidon-lite": "0.3.0",
+    "snarkjs": "0.7.6"
+  },
+  "overrides": {
+    "underscore": "1.13.8"
+  }
+}

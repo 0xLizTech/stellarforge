@@ -28,6 +28,10 @@ in the BN254 host-function encoding. Provider and jurisdiction are fixed
 inside the circuit, hence the verifying key: one deployment verifies one
 circuit.
 
+The repository's circuit for this layout is described in
+[`docs/zk/kyc-circuit.md`](../../docs/zk/kyc-circuit.md), and
+[`tools/zk-prover`](../../tools/zk-prover/README.md) produces its proofs.
+
 ## Entry points
 
 | Function | Auth | Description |
@@ -78,7 +82,7 @@ cargo test -p zk-verifier --features testutils
 
 The `testutils` feature exposes `zk_verifier::testutils`: a verifying key and
 a prover that are self-consistent but **not a real trusted setup**, since the
-repository has no Groth16 prover and the host has no G2 scalar
+contracts' unit tests run no Groth16 prover and the host has no G2 scalar
 multiplication. They exercise the contract's logic and must never be
 deployed. A real circuit and ceremony are required before this contract holds
 real value; see the threat model.
