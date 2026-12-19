@@ -24,7 +24,18 @@ why `rwa-asset` binds to this contract the way it does.
 | `is_compliant(subject, min_level)` | — | Pure query: does `subject` hold a valid, unexpired record at or above `min_level`? |
 | `screen(subject, min_level)` | — | Same answer as `is_compliant`, but also refreshes the record's TTL; this is what a bound contract like `rwa-asset` calls |
 | `get_kyc(subject)` | — | Read the raw record |
+| `set_zk_verifier(verifier)` / `zk_verifier()` | admin / — | Set or read the [`zk-verifier`](../zk-verifier/README.md) proofs are checked against. This contract must also be an allowed consumer there |
+| `submit_zk_proof(subject, proof, public_inputs)` | subject | Verify a ZK proof for `subject` and cache the level it proves until the end of its ledger window. Blocked while paused |
+| `is_compliant_zk(subject, min_level)` | — | Pure query: does `subject` hold an unexpired proof-backed status at or above `min_level`? |
+| `get_zk_status(subject)` | — | Read the cached `ZkRecord` (level and last valid ledger) |
+| `revoke_zk(subject)` | admin | Remove a cached proof-backed status before it expires |
 | `admin()`, `pending_admin()`, `paused()` | — | Read-only queries |
+
+`is_compliant` and `screen` accept either route: a KYC record that satisfies the
+level, or an unexpired proof-backed status (ADR-008). A proof-backed holder
+therefore transfers on an `rwa-asset` bound to this contract with no KYC
+record. The proof route does not consult the jurisdiction deny list; see the
+[threat model](../../docs/threat-models/zk-verifier.md).
 
 `screen` is the entry point a compliance-screened asset must call, not
 `is_compliant`: a KYC record is written once and thereafter only read, and
@@ -43,6 +54,8 @@ happens.
 | 6 | `ContractPaused` | `set_kyc`/`revoke_kyc`/batch forms, while paused |
 | 7 | `BatchTooLarge` | `set_kyc_batch`/`revoke_kyc_batch`, over `MAX_BATCH_SIZE` |
 | 8 | `NoPendingAdminTransfer` | `accept_admin`/`cancel_admin_transfer`, with nothing proposed |
+| 9 | `ZkVerifierNotSet` | `submit_zk_proof`, before `set_zk_verifier` |
+| 10 | `InvalidZkLevel` | `submit_zk_proof`, when the proof's level is above `MAX_LEVEL` |
 
 Discriminants are frozen once a contract using them is deployed (ADR-003):
 existing values never change meaning, and new ones are only ever appended.
@@ -54,4 +67,7 @@ existing values never change meaning, and new ones are only ever appended.
 | `KycSet` | `set_kyc`, once per record (including each record in a batch) |
 | `KycRevoked` | `revoke_kyc`, carrying the record that was removed (published only when one existed) |
 | `Paused` | `set_paused` |
+| `ZkVerified` | `submit_zk_proof`: subject (topic), level, expiry ledger |
+| `ZkRevoked` | `revoke_zk`, only when a status existed |
+| `ZkVerifierSet` | `set_zk_verifier` |
 | `AdminTransferProposed`, `AdminTransferred`, `AdminTransferCancelled` | `propose_admin`, `accept_admin`, `cancel_admin_transfer` |

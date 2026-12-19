@@ -16,3 +16,6 @@ stellarforge-common = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+# Registered in the ZK integration tests so proofs are checked by the real
+# verifier contract, with its self-consistent test key.
+zk-verifier = { path = "../zk-verifier", features = ["testutils"] }
