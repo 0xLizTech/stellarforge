@@ -39,3 +39,5 @@ lcov.info
 
 # Pulled in from the repo root by the sdk prepack script
 sdk/LICENSE
+packages/dashboard/.next/
+packages/dashboard/node_modules/

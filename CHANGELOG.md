@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `@stellarforge-protocol/dashboard`: reference dashboard MVP with a holder
+  portfolio page and KYC status panel, both backed by fixture data pending
+  live SDK wiring (#346, #350)
+- Dashboard i18n scaffolding with `next-intl` (English and Spanish) (#352)
+- Dashboard accessibility tests (`jest-axe`) and a dedicated CI workflow (#351)
+
 <!--
 Entry template (include only applicable sections in each release):
 ### Added

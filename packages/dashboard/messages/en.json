@@ -1,0 +1,27 @@
+{
+  "Portfolio": {
+    "title": "Your holdings",
+    "subtitle": "Balances, claimable yield and lock-ups for your account.",
+    "asset": "Asset",
+    "balance": "Balance",
+    "claimableYield": "Claimable yield",
+    "lockup": "Lock-up",
+    "lockupNone": "No lock-up",
+    "lockupUntil": "Locked until {date}",
+    "empty": "No holdings found for this account."
+  },
+  "Kyc": {
+    "title": "KYC status",
+    "level": "Level",
+    "jurisdiction": "Jurisdiction",
+    "expiry": "Expires",
+    "statusVerified": "Verified",
+    "statusPending": "Pending",
+    "statusExpired": "Expired",
+    "statusUnverified": "Not verified",
+    "expiryWarning": "Your KYC verification expires in {days, plural, one {# day} other {# days}}. Please renew it to avoid interruption."
+  },
+  "LocaleSwitcher": {
+    "label": "Language"
+  }
+}

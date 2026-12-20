@@ -1,0 +1,27 @@
+{
+  "Portfolio": {
+    "title": "Tus activos",
+    "subtitle": "Saldos, rendimiento reclamable y bloqueos de tu cuenta.",
+    "asset": "Activo",
+    "balance": "Saldo",
+    "claimableYield": "Rendimiento reclamable",
+    "lockup": "Bloqueo",
+    "lockupNone": "Sin bloqueo",
+    "lockupUntil": "Bloqueado hasta {date}",
+    "empty": "No se encontraron activos para esta cuenta."
+  },
+  "Kyc": {
+    "title": "Estado de KYC",
+    "level": "Nivel",
+    "jurisdiction": "Jurisdicci\u00f3n",
+    "expiry": "Vence",
+    "statusVerified": "Verificado",
+    "statusPending": "Pendiente",
+    "statusExpired": "Vencido",
+    "statusUnverified": "No verificado",
+    "expiryWarning": "Tu verificaci\u00f3n KYC vence en {days, plural, one {# d\u00eda} other {# d\u00edas}}. Ren\u00fcevala para evitar interrupciones."
+  },
+  "LocaleSwitcher": {
+    "label": "Idioma"
+  }
+}
