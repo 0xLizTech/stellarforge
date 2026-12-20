@@ -23,6 +23,9 @@ export default function Home() {
         <code>isValidStellarAddress(&quot;{EXAMPLE_ADDRESS}&quot;)</code>:{" "}
         <strong>{String(isValidStellarAddress(EXAMPLE_ADDRESS))}</strong>
       </p>
+      <p>
+        <a href="/assets">View registered assets (testnet)</a>
+      </p>
     </main>
   );
 }
