@@ -36,14 +36,15 @@ mod weight_source;
 pub use error::GovernanceError;
 pub use events::{
     AdminTransferCancelled, AdminTransferProposed, AdminTransferred, DepositConfigured,
-    PassThresholdSet, ProposalCancelled, ProposalCreated, ProposalDepositRefunded,
-    ProposalFinalized, QuorumSet, VoteCast, WeightSourceSet,
+    ExecutionCancelled, GuardianSet, PassThresholdSet, ProposalActionSet, ProposalCancelled,
+    ProposalCreated, ProposalDepositRefunded, ProposalExecuted, ProposalFinalized, ProposalQueued,
+    QuorumSet, TargetAllowed, TargetDisallowed, VoteCast, WeightSourceSet,
 };
 pub use weight_source::{WeightSourceClient, WeightSourceInterface};
 
 use soroban_sdk::{
     contract, contractimpl, contracttype, panic_with_error, symbol_short, token, Address, Bytes,
-    BytesN, Env, String, Symbol, Vec,
+    BytesN, Env, String, Symbol, Val, Vec,
 };
 use stellarforge_common::{extend_instance, extend_persistent, storage::DAY_IN_LEDGERS};
 
@@ -57,6 +58,14 @@ const DEPOSIT_TOKEN_KEY: Symbol = symbol_short!("DEP_TOKEN");
 const DEPOSIT_AMOUNT_KEY: Symbol = symbol_short!("DEP_AMT");
 const QUORUM_KEY: Symbol = symbol_short!("QUORUM");
 const PASS_BPS_KEY: Symbol = symbol_short!("PASSBPS");
+/// Address allowed to `cancel_queued` a proposal within its timelock window,
+/// absent when no guardian is configured (#326).
+const GUARDIAN_KEY: Symbol = symbol_short!("GUARDIAN");
+
+/// Ledgers a queued proposal must wait before `execute_proposal` will run it,
+/// and the same window `cancel_queued` closes at (#325, #326). See
+/// docs/architecture/010-governance-execution-hooks.md.
+pub const EXECUTION_TIMELOCK_LEDGERS: u32 = DAY_IN_LEDGERS;
 
 /// Shortest voting period `propose` accepts, about a day.
 ///
@@ -101,6 +110,16 @@ pub enum DataKey {
     /// identical content can be rejected by one lookup (#136) rather than a
     /// linear scan of every open proposal.
     ActiveProposalHash(BytesN<32>),
+    /// The ledger sequence `queue_proposal` ran at, present only while a
+    /// proposal is queued and awaiting `execute_proposal` or a guardian
+    /// `cancel_queued` (#325, #326). Removed by whichever of the two runs
+    /// first.
+    QueuedAt(u64),
+    /// Whether (target, function) may be called by `execute_proposal`
+    /// (#327). Absent (not merely `false`) means not allowed, same
+    /// "unconfigured means off" shape as the rest of this contract's
+    /// `Option`-based admin config.
+    Allowlist(Address, Symbol),
 }
 
 #[contracttype]
@@ -140,6 +159,21 @@ pub struct Proposal {
     /// proposal's `DataKey::ActiveProposalHash` entry without recomputing it
     /// from a (title, description_hash) that may no longer be in scope.
     pub content_hash: BytesN<32>,
+    /// The contract `execute_proposal` calls once this proposal passes, is
+    /// queued and its timelock elapses, or `None` if `set_proposal_action`
+    /// was never called — such a proposal can still pass a vote (voting is
+    /// independent of execution) but can never be queued (#325–#328; see
+    /// docs/architecture/010-governance-execution-hooks.md).
+    pub action_target: Option<Address>,
+    /// The function `execute_proposal` invokes on `action_target`. `Some`
+    /// exactly when `action_target` is `Some` — both are always set together
+    /// by `set_proposal_action`.
+    pub action_function: Option<Symbol>,
+    /// Arguments passed to `action_function`. `Some(empty Vec)` (a call that
+    /// takes no arguments) is distinct from `None` (no action configured at
+    /// all) the same way the rest of this contract distinguishes
+    /// "configured to the empty/zero case" from "unconfigured."
+    pub action_args: Option<Vec<Val>>,
 }
 
 #[contract]
@@ -253,6 +287,9 @@ impl GovernanceContract {
             deposit_token,
             deposit_amount,
             content_hash: content_hash.clone(),
+            action_target: None,
+            action_function: None,
+            action_args: None,
         };
 
         env.storage()
@@ -477,6 +514,259 @@ impl GovernanceContract {
             cancelled_by: caller,
         }
         .publish(&env);
+    }
+
+    // ── Governance Execution Hooks (Phase 3, #325–#328) ─────────────────────
+    //
+    // docs/architecture/010-governance-execution-hooks.md designs the full
+    // flow: configure an action, pass the vote, queue it, wait out a fixed
+    // timelock a guardian may cancel within, then execute a cross-contract
+    // call restricted to an admin allowlist.
+
+    /// Configures (or replaces) the cross-contract call `execute_proposal`
+    /// will make if this proposal passes, is queued, and its timelock
+    /// elapses. Either the proposer or the admin may call this, and only
+    /// while the proposal is still `Active` — matching `cancel_proposal`'s
+    /// own authorization shape, since both let the same two parties shape a
+    /// proposal before voting decides it.
+    pub fn set_proposal_action(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+        target: Address,
+        function: Symbol,
+        args: Vec<Val>,
+    ) {
+        caller.require_auth();
+
+        let mut proposal = Self::load_proposal(&env, proposal_id);
+        if caller != proposal.proposer && caller != Self::admin(env.clone()) {
+            panic_with_error!(&env, GovernanceError::NotAuthorizedToSetAction);
+        }
+        if proposal.status != ProposalStatus::Active {
+            panic_with_error!(&env, GovernanceError::ProposalNotActive);
+        }
+
+        proposal.action_target = Some(target.clone());
+        proposal.action_function = Some(function.clone());
+        proposal.action_args = Some(args);
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Proposal(proposal_id), &proposal);
+        extend_persistent(&env, &DataKey::Proposal(proposal_id));
+
+        events::ProposalActionSet {
+            proposal_id,
+            target,
+            function,
+        }
+        .publish(&env);
+    }
+
+    /// Admin-configures whether `execute_proposal` may call `function` on
+    /// `target` at all. A proposal passing a vote is not by itself
+    /// authorization to call arbitrary contracts and functions (#327) — the
+    /// allowlist is the second, independent gate `execute_proposal` checks
+    /// alongside the vote outcome and the timelock.
+    pub fn allow_target(env: Env, target: Address, function: Symbol) {
+        Self::require_admin(&env);
+        env.storage()
+            .instance()
+            .set(&DataKey::Allowlist(target.clone(), function.clone()), &true);
+        extend_instance(&env);
+
+        events::TargetAllowed { target, function }.publish(&env);
+    }
+
+    /// Reverses `allow_target`.
+    pub fn disallow_target(env: Env, target: Address, function: Symbol) {
+        Self::require_admin(&env);
+        env.storage()
+            .instance()
+            .remove(&DataKey::Allowlist(target.clone(), function.clone()));
+        extend_instance(&env);
+
+        events::TargetDisallowed { target, function }.publish(&env);
+    }
+
+    pub fn is_target_allowed(env: Env, target: Address, function: Symbol) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::Allowlist(target, function))
+            .unwrap_or(false)
+    }
+
+    /// Starts this passed proposal's timelock. Callable by anyone (like
+    /// `finalize`): queuing carries out what the vote already decided, it
+    /// does not decide anything new, so there is no one party whose
+    /// authorization it needs.
+    pub fn queue_proposal(env: Env, proposal_id: u64) {
+        let proposal = Self::load_proposal(&env, proposal_id);
+        if proposal.status != ProposalStatus::Passed {
+            panic_with_error!(&env, GovernanceError::ProposalNotPassed);
+        }
+        if proposal.action_target.is_none() {
+            panic_with_error!(&env, GovernanceError::NoActionSet);
+        }
+
+        let key = DataKey::QueuedAt(proposal_id);
+        if env.storage().persistent().has(&key) {
+            panic_with_error!(&env, GovernanceError::AlreadyQueued);
+        }
+
+        let queued_at_ledger = env.ledger().sequence();
+        env.storage().persistent().set(&key, &queued_at_ledger);
+        extend_persistent(&env, &key);
+
+        events::ProposalQueued {
+            proposal_id,
+            queued_at_ledger,
+        }
+        .publish(&env);
+    }
+
+    /// Runs a queued proposal's configured action, once
+    /// `EXECUTION_TIMELOCK_LEDGERS` has elapsed since it was queued.
+    ///
+    /// Marks the proposal `Executed` and clears its queue entry *before* the
+    /// cross-contract call (CEI — the same ordering ADR-004's cross-contract
+    /// call uses), so a reentrant call back into this contract never finds
+    /// the proposal still queued or still executable. A reverting call
+    /// reverts this entire invocation, including that write: Soroban
+    /// transactions are atomic, so there is no separate "execution failed"
+    /// status to track — `execute_proposal` remains callable (and will keep
+    /// failing the same way) until the target stops reverting.
+    pub fn execute_proposal(env: Env, proposal_id: u64) {
+        let key = DataKey::QueuedAt(proposal_id);
+        let queued_at_ledger: u32 = match env.storage().persistent().get(&key) {
+            Some(v) => v,
+            None => panic_with_error!(&env, GovernanceError::NotQueued),
+        };
+        let unlock_ledger = queued_at_ledger.saturating_add(EXECUTION_TIMELOCK_LEDGERS);
+        if env.ledger().sequence() < unlock_ledger {
+            panic_with_error!(&env, GovernanceError::TimelockNotElapsed);
+        }
+
+        let mut proposal = Self::load_proposal(&env, proposal_id);
+        // Reached if the proposal was `Executed` by an earlier call (the
+        // `NotQueued` check above should already have caught that, since
+        // execution removes the queue entry — kept as a second, independent
+        // check since it is cheap and this is a privileged-action gate) or
+        // `Cancelled` by the guardian since being queued.
+        if proposal.status != ProposalStatus::Passed {
+            panic_with_error!(&env, GovernanceError::ProposalNotPassed);
+        }
+
+        let target = match proposal.action_target.clone() {
+            Some(t) => t,
+            None => panic_with_error!(&env, GovernanceError::NoActionSet),
+        };
+        let function = match proposal.action_function.clone() {
+            Some(f) => f,
+            None => panic_with_error!(&env, GovernanceError::NoActionSet),
+        };
+        let args = proposal
+            .action_args
+            .clone()
+            .unwrap_or_else(|| Vec::new(&env));
+
+        if !Self::is_target_allowed(env.clone(), target.clone(), function.clone()) {
+            panic_with_error!(&env, GovernanceError::TargetNotAllowed);
+        }
+
+        proposal.status = ProposalStatus::Executed;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Proposal(proposal_id), &proposal);
+        env.storage().persistent().remove(&key);
+        extend_persistent(&env, &DataKey::Proposal(proposal_id));
+
+        // Authorized as this contract acting as itself: `target` sees this
+        // contract's own address as the caller, the same way
+        // `env.current_contract_address()` already authorizes `propose`'s
+        // token transfer and `finalize`'s refund above. This is exactly the
+        // authority a target like `rwa-asset` checks when this contract is
+        // configured as *its* admin via `propose_admin`/`accept_admin`
+        // (#328).
+        let _: Val = env.invoke_contract(&target, &function, args);
+
+        events::ProposalExecuted {
+            proposal_id,
+            target,
+            function,
+        }
+        .publish(&env);
+    }
+
+    /// Admin-configures the address that may `cancel_queued` within a
+    /// proposal's timelock window, or pass `None` to remove the role
+    /// entirely (#326).
+    pub fn set_guardian(env: Env, guardian: Option<Address>) {
+        Self::require_admin(&env);
+        match &guardian {
+            Some(addr) => env.storage().instance().set(&GUARDIAN_KEY, addr),
+            None => env.storage().instance().remove(&GUARDIAN_KEY),
+        }
+        extend_instance(&env);
+
+        events::GuardianSet { guardian }.publish(&env);
+    }
+
+    pub fn guardian(env: Env) -> Option<Address> {
+        env.storage().instance().get(&GUARDIAN_KEY)
+    }
+
+    /// Stops a queued proposal's execution. Only the configured guardian may
+    /// call this, and only inside the same timelock window
+    /// `execute_proposal` is itself still blocked by — the guardian is an
+    /// emergency stop on a specific pending action, not a second admin: it
+    /// cannot cancel a proposal that has not been queued, cannot cancel one
+    /// whose timelock has already elapsed (at that point `execute_proposal`
+    /// is just as entitled to run it), and can never reverse an action that
+    /// already executed.
+    pub fn cancel_queued(env: Env, guardian: Address, proposal_id: u64) {
+        guardian.require_auth();
+
+        let configured = match Self::guardian(env.clone()) {
+            Some(g) => g,
+            None => panic_with_error!(&env, GovernanceError::NoGuardianConfigured),
+        };
+        if guardian != configured {
+            panic_with_error!(&env, GovernanceError::NotGuardian);
+        }
+
+        let key = DataKey::QueuedAt(proposal_id);
+        let queued_at_ledger: u32 = match env.storage().persistent().get(&key) {
+            Some(v) => v,
+            None => panic_with_error!(&env, GovernanceError::NotQueued),
+        };
+        let unlock_ledger = queued_at_ledger.saturating_add(EXECUTION_TIMELOCK_LEDGERS);
+        if env.ledger().sequence() >= unlock_ledger {
+            panic_with_error!(&env, GovernanceError::TimelockWindowClosed);
+        }
+
+        let mut proposal = Self::load_proposal(&env, proposal_id);
+        proposal.status = ProposalStatus::Cancelled;
+        env.storage()
+            .persistent()
+            .set(&DataKey::Proposal(proposal_id), &proposal);
+        env.storage().persistent().remove(&key);
+        extend_persistent(&env, &DataKey::Proposal(proposal_id));
+
+        events::ExecutionCancelled {
+            proposal_id,
+            guardian,
+        }
+        .publish(&env);
+    }
+
+    /// The ledger sequence `execute_proposal` will accept this proposal at,
+    /// or `None` if it is not currently queued.
+    pub fn queued_at(env: Env, proposal_id: u64) -> Option<u32> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::QueuedAt(proposal_id))
     }
 
     /// A pure query. Proposals must stay readable long after their deadline,
