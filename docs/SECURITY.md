@@ -51,6 +51,8 @@ All completed audit reports are published in [`docs/audits/`](audits/) as they b
 
 The handover for the Phase 1 external audit (scope, build reproduction, trust model, invariants and deliberate design choices) is [`docs/audits/external-audit-handover-phase1.md`](audits/external-audit-handover-phase1.md).
 
+The draft scope for the Phase 3 external audit is [`docs/audits/external-audit-scope-phase3.md`](audits/external-audit-scope-phase3.md).
+
 ## Trust Assumptions and Privileged Roles
 
 A Stage 2 Phase 1 Hardening and Audit Follow-up (#127). Roles such as
