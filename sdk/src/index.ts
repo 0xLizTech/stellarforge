@@ -9,5 +9,6 @@ export * from "./registry.js";
 export * from "./governance.js";
 export * from "./vault.js";
 export * from "./oracle.js";
+export * from "./liquidityPool.js";
 export * from "./utils.js";
 export * from "./mock.js";

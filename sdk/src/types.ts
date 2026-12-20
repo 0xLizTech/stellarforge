@@ -46,6 +46,13 @@ export interface NetworkConfig {
   rpcUrl: string;
   /** Stellar network passphrase */
   networkPassphrase: string;
+  /**
+   * Horizon endpoint URL, required only by clients reading classic-ledger
+   * state (e.g. {@link LiquidityPoolClient}) that Soroban RPC does not expose.
+   * Soroban RPC covers every other client in this SDK, so this is optional
+   * everywhere else.
+   */
+  horizonUrl?: string;
 }
 
 /** Optional deployed contract IDs used by the client constructors. */
@@ -145,6 +152,7 @@ export const TESTNET_CONFIG: Omit<NetworkConfig, "network"> & { network: "testne
   network: "testnet",
   rpcUrl: "https://soroban-testnet.stellar.org",
   networkPassphrase: "Test SDF Network ; September 2015",
+  horizonUrl: "https://horizon-testnet.stellar.org",
 };
 
 /**
