@@ -10,24 +10,25 @@
 //! any proposal. Results are advisory until Phase 3 supplies a voting-power
 //! source; nothing here should gate a privileged action.
 //!
-//! # Declared weight is capped, not verified, against a balance
+//! # Declared weight is verified against a snapshot, not capped against a
+//! live balance (#336)
 //!
-//! A live balance read at vote time does not fully verify weight either: a
-//! holder can vote, transfer the same tokens onward, and vote again from the
-//! recipient, since neither read sees the other's point in time. Fully
-//! closing that needs balances snapshotted at proposal creation, which in
-//! turn needs the weight-source contract to support a historical balance
-//! query it does not have today (`rwa-asset::balance` returns only the
-//! current balance). That is Phase 2/3 work alongside `SFORGE`.
+//! A live balance read at vote time cannot fully verify weight: a holder
+//! could vote, transfer the same tokens onward, and vote again from the
+//! recipient, since neither read sees the other's point in time. `vote`
+//! instead reads the voter's historical weight from the configured weight
+//! source — typically `SFORGE`, whose `weight_at` answers "what did this
+//! address hold at ledger N" from its checkpoint history — as of the
+//! proposal's own `created_at_ledger`, and rejects the vote outright if the
+//! caller's declared weight does not match it exactly. `SFORGE` is also
+//! soulbound (balances never move between holders), so the transfer leg of
+//! that attack has no contract left to execute it through.
 //!
-//! Capping is still worth doing now: it turns "declare any weight, with no
-//! tie to a real holding at all" into "declare at most what you currently
-//! hold," which is a real restriction even though it does not close the
-//! transfer-and-vote-again path above. When no weight source is configured,
-//! `vote` accepts the declared weight uncapped, matching `rwa-asset`'s own
-//! fail-open-when-unconfigured precedent (ADR-004) so this contract stays
-//! usable and testable without a deployed token. `finalize` still applies no
-//! quorum, and outcomes remain advisory in Phase 1.
+//! When no weight source is configured, `vote` accepts the declared weight
+//! unverified, matching `rwa-asset`'s own fail-open-when-unconfigured
+//! precedent (ADR-004) so this contract stays usable and testable without a
+//! deployed token. `finalize` still applies no quorum, and outcomes remain
+//! advisory in Phase 1.
 
 mod error;
 mod events;
@@ -140,6 +141,11 @@ pub struct Proposal {
     /// proposal's `DataKey::ActiveProposalHash` entry without recomputing it
     /// from a (title, description_hash) that may no longer be in scope.
     pub content_hash: BytesN<32>,
+    /// Ledger `propose` ran in. `vote` reads the weight source's historical
+    /// balance as of this ledger, so every voter on this proposal is weighed
+    /// at the same, fixed point in time regardless of when during the
+    /// voting period they actually vote (#336).
+    pub created_at_ledger: u32,
 }
 
 #[contract]
@@ -253,6 +259,7 @@ impl GovernanceContract {
             deposit_token,
             deposit_amount,
             content_hash: content_hash.clone(),
+            created_at_ledger: env.ledger().sequence(),
         };
 
         env.storage()
@@ -301,18 +308,17 @@ impl GovernanceContract {
             panic_with_error!(&env, GovernanceError::AlreadyVoted);
         }
 
-        // Cap the declared weight at the voter's current balance in the
-        // configured weight source, so a vote can carry at most what the
-        // voter demonstrably holds right now. Uncapped when no source is
-        // configured (module docs explain why, and ADR-004 is the precedent).
-        // A voter capped to zero or less holds nothing to vote with, so this
-        // is the same InvalidWeight rejection as a non-positive declared
-        // weight, not a zero-weight vote that silently consumes their one
-        // shot at this proposal.
-        let weight = Self::capped_weight(&env, &voter, weight);
-        if weight <= 0 {
-            panic_with_error!(&env, GovernanceError::InvalidWeight);
-        }
+        // Verify the declared weight against the voter's weight read from
+        // the configured weight source at this proposal's creation ledger
+        // (#336), rather than capping it at a live balance: a live read
+        // cannot distinguish "held it at proposal creation" from "holds it
+        // now," which is exactly what let a holder vote, transfer, and vote
+        // again from a second address under the old capping design. Any
+        // mismatch is rejected outright instead of silently adjusted, so a
+        // caller cannot inflate its vote by declaring more than it actually
+        // held at the snapshot. Uncapped when no source is configured
+        // (module docs explain why, and ADR-004 is the precedent).
+        Self::require_weight_matches_snapshot(&env, &voter, proposal.created_at_ledger, weight);
 
         let tally = if support {
             &mut proposal.votes_for
@@ -771,21 +777,24 @@ impl GovernanceContract {
         }
     }
 
-    /// `weight`, capped at `voter`'s current balance in the configured
-    /// weight source. Returns `weight` unchanged when no source is
-    /// configured, matching `rwa-asset::require_compliant`'s fail-open
-    /// behaviour for the same reason: this contract must stay usable before
-    /// an operator has wired up a weight source.
-    fn capped_weight(env: &Env, voter: &Address, weight: i128) -> i128 {
+    /// Panics with `WeightMismatch` unless `weight` equals `voter`'s weight
+    /// in the configured weight source as of `created_at_ledger`. A no-op
+    /// when no source is configured, matching `rwa-asset::require_compliant`'s
+    /// fail-open behaviour for the same reason: this contract must stay
+    /// usable before an operator has wired up a weight source.
+    fn require_weight_matches_snapshot(
+        env: &Env,
+        voter: &Address,
+        created_at_ledger: u32,
+        weight: i128,
+    ) {
         let Some(source) = Self::weight_source(env.clone()) else {
-            return weight;
+            return;
         };
         let client = WeightSourceClient::new(env, &source);
-        let balance = client.balance(voter);
-        if balance < weight {
-            balance.max(0)
-        } else {
-            weight
+        let snapshot_weight = client.weight_at(voter, &created_at_ledger);
+        if snapshot_weight != weight {
+            panic_with_error!(env, GovernanceError::WeightMismatch);
         }
     }
 }

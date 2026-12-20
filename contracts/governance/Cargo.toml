@@ -16,6 +16,6 @@ stellarforge-common = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
-# Registered in the integration tests to cap vote weight against a real
-# token's balances rather than a hand-rolled stub.
-rwa-asset = { path = "../rwa-asset" }
+# Registered in the integration tests to verify snapshot vote weight against
+# a real SFORGE token rather than a hand-rolled stub (#336).
+sforge-token = { path = "../sforge-token", features = ["testutils"] }
