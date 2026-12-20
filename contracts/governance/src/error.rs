@@ -59,4 +59,10 @@ pub enum GovernanceError {
     /// `propose` matches another currently-active proposal's title and
     /// description hash.
     DuplicateActiveProposal = 19,
+    /// `set_proposal_action` was given an `args` payload longer than
+    /// `MAX_ACTION_ARGS_BYTES`.
+    ActionArgsTooLarge = 20,
+    /// `set_proposal_action` was called by neither the proposer nor the
+    /// admin.
+    NotAuthorizedToSetAction = 21,
 }

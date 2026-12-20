@@ -36,8 +36,8 @@ mod weight_source;
 pub use error::GovernanceError;
 pub use events::{
     AdminTransferCancelled, AdminTransferProposed, AdminTransferred, DepositConfigured,
-    PassThresholdSet, ProposalCancelled, ProposalCreated, ProposalDepositRefunded,
-    ProposalFinalized, QuorumSet, VoteCast, WeightSourceSet,
+    PassThresholdSet, ProposalActionSet, ProposalCancelled, ProposalCreated,
+    ProposalDepositRefunded, ProposalFinalized, QuorumSet, VoteCast, WeightSourceSet,
 };
 pub use weight_source::{WeightSourceClient, WeightSourceInterface};
 
@@ -83,6 +83,16 @@ pub const MAX_PASS_THRESHOLD_BPS: u32 = 10_000;
 /// A zero threshold would let a proposal pass with no support at all, which
 /// is not a vote, so the floor sits just above it.
 pub const MIN_PASS_THRESHOLD_BPS: u32 = 1;
+
+/// Largest `args` payload `set_proposal_action` accepts, in bytes (#324).
+///
+/// `args` is read into persistent storage and re-emitted in full via
+/// `get_proposal`, so an unbounded payload would let one proposal's action
+/// grow its own storage rent and every reader's response size without limit.
+/// 2 KiB comfortably fits an XDR-encoded argument list for a typical
+/// contract call (a handful of addresses, amounts and symbols) while staying
+/// well inside the network's per-entry size limits.
+pub const MAX_ACTION_ARGS_BYTES: u32 = 2048;
 
 /// `finalize`'s behavior before quorum/threshold existed: more for than
 /// against, with no minimum turnout. Kept as the default so a contract that
@@ -140,6 +150,19 @@ pub struct Proposal {
     /// proposal's `DataKey::ActiveProposalHash` entry without recomputing it
     /// from a (title, description_hash) that may no longer be in scope.
     pub content_hash: BytesN<32>,
+    /// The contract `set_proposal_action` targets, or `None` if this
+    /// proposal carries no executable action (still the default: Phase 1/2
+    /// proposals are advisory, and this contract does not itself invoke the
+    /// action — see ADR-010). Always present together with
+    /// `action_function`; never one without the other.
+    pub action_target: Option<Address>,
+    /// The function `set_proposal_action` targets on `action_target`.
+    pub action_function: Option<Symbol>,
+    /// XDR-encoded arguments for `action_function`, capped at
+    /// `MAX_ACTION_ARGS_BYTES`. `None` only when no action is set; a set
+    /// action with zero arguments stores `Some(empty Bytes)`, not `None`, so
+    /// "no action" and "an action with no arguments" stay distinguishable.
+    pub action_args: Option<Bytes>,
 }
 
 #[contract]
@@ -253,6 +276,9 @@ impl GovernanceContract {
             deposit_token,
             deposit_amount,
             content_hash: content_hash.clone(),
+            action_target: None,
+            action_function: None,
+            action_args: None,
         };
 
         env.storage()
@@ -475,6 +501,61 @@ impl GovernanceContract {
         events::ProposalCancelled {
             proposal_id,
             cancelled_by: caller,
+        }
+        .publish(&env);
+    }
+
+    /// Attaches (or replaces) the executable action this proposal names:
+    /// the contract, function and XDR-encoded arguments a Phase 3 execution
+    /// hook would invoke once the proposal passes (#324). This contract does
+    /// not itself invoke anything here or anywhere else yet; it only stores
+    /// the action so it is part of what voters are shown and what a future
+    /// executor reads. See ADR-010 for the execution hook's own design,
+    /// including why execution is deliberately out of scope for this entry
+    /// point.
+    ///
+    /// Restricted to the proposer or the admin, mirroring
+    /// `cancel_proposal`'s authorization, and restricted to a still-`Active`
+    /// proposal so an action cannot be attached, or swapped out, after
+    /// voters have already decided the outcome — doing so once execution
+    /// exists would let the action diverge from whatever voters actually
+    /// voted on.
+    pub fn set_proposal_action(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+        target: Address,
+        function: Symbol,
+        args: Bytes,
+    ) {
+        caller.require_auth();
+
+        let mut proposal = Self::load_proposal(&env, proposal_id);
+
+        if caller != proposal.proposer && caller != Self::admin(env.clone()) {
+            panic_with_error!(&env, GovernanceError::NotAuthorizedToSetAction);
+        }
+        if proposal.status != ProposalStatus::Active {
+            panic_with_error!(&env, GovernanceError::ProposalNotActive);
+        }
+        if args.len() > MAX_ACTION_ARGS_BYTES {
+            panic_with_error!(&env, GovernanceError::ActionArgsTooLarge);
+        }
+
+        proposal.action_target = Some(target.clone());
+        proposal.action_function = Some(function.clone());
+        proposal.action_args = Some(args);
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Proposal(proposal_id), &proposal);
+
+        extend_persistent(&env, &DataKey::Proposal(proposal_id));
+
+        events::ProposalActionSet {
+            proposal_id,
+            target,
+            function,
         }
         .publish(&env);
     }

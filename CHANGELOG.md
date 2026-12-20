@@ -23,6 +23,7 @@ Entry template (include only applicable sections in each release):
 - <security change> (#issue)
 -->
 
+- `governance`: proposals can carry an executable action — target contract, function and XDR-encoded, size-capped arguments — via the new `set_proposal_action` entry point, restricted to the proposer or admin and to a still-`Active` proposal (#324). This contract does not invoke the action itself; see ADR-010 for the execution hook's own design.
 - `sdk`: BigInt-safe amount helpers with decimals awareness (#176). `toStroops` and `fromStroops` support custom decimal precisions from 0 to 18 (defaulting to 7). `toStroops` accepts `bigint`, `string`, and safe integer `number`, and strictly rejects excess decimal places. Exact round-tripping verified across all 0 to 18 decimal depths.
 - `sdk`: `formatAmount(amount, decimals, locale)` display formatting helper (#177). Converts base units (`bigint`) or decimal strings into grouped, locale-aware formatted strings (e.g. `1,234.56` or `1.234,56`) without floating-point arithmetic, remaining 100% exact for values of 1e30 and beyond.
 - `sdk`: Multiplexed address (SEP-23) support in transfer helpers (#179). `buildTransferTx`, `transfer`, and `buildSponsoredTransferTx` accept `M...` addresses, properly encoding `ScAddressMuxedAccount` to credit the underlying `G...` address on-chain while propagating the 64-bit muxed ID in contract events. Added `isValidMuxedAddress` and `parseMuxedAddress` helpers to parse the memo ID.
