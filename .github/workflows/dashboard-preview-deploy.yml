@@ -1,0 +1,112 @@
+name: Dashboard Preview Deploy
+
+# Both triggers run the workflow and script from the default branch, so a pull
+# request cannot change what runs with write access. Never check out its code here.
+on:
+  workflow_run:
+    workflows: ["Dashboard Preview"]
+    types: [completed]
+  pull_request_target:
+    types: [closed]
+    paths:
+      - "apps/dashboard/**"
+      - ".github/workflows/dashboard-preview.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Publish preview
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Looked up from the built commit, because the artifact is untrusted and
+      # the event lists no pull request for a fork.
+      - name: Find the pull request
+        id: pr
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          number=$(gh pr list --repo "$REPO" --state open --limit 500 --json number,headRefOid \
+            --jq ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number" | head -n 1)
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.pr.outputs.number != ''
+        with:
+          name: dashboard-preview
+          path: ${{ runner.temp }}/preview
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Publish to gh-pages
+        if: steps.pr.outputs.number != ''
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+        run: |
+          scripts/publish-preview.sh "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" \
+            "$NUMBER" "$RUNNER_TEMP/preview"
+
+      - name: Request a Pages build
+        if: steps.pr.outputs.number != ''
+        run: |
+          gh api --method POST "repos/$REPO/pages/builds" > /dev/null ||
+            echo "::warning::Pages build not requested. Is Pages set to the gh-pages branch?"
+
+      - name: Comment the preview URL
+        if: steps.pr.outputs.number != ''
+        env:
+          NUMBER: ${{ steps.pr.outputs.number }}
+          OWNER: ${{ github.repository_owner }}
+          NAME: ${{ github.event.repository.name }}
+        run: |
+          marker="<!-- dashboard-preview -->"
+          url="https://${OWNER,,}.github.io/${NAME}/pr-${NUMBER}/"
+          body="$marker
+          Dashboard preview (testnet only): $url"
+          id=$(gh api "repos/$REPO/issues/$NUMBER/comments" --paginate \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | head -n 1)
+          if [[ -n "$id" ]]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+          else
+            gh api "repos/$REPO/issues/$NUMBER/comments" -f body="$body" > /dev/null
+          fi
+
+  remove:
+    name: Remove preview
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Delete from gh-pages
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          scripts/publish-preview.sh "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" \
+            "$NUMBER" --remove
+
+      - name: Request a Pages build
+        run: |
+          gh api --method POST "repos/$REPO/pages/builds" > /dev/null ||
+            echo "::warning::Pages build not requested. Is Pages set to the gh-pages branch?"
