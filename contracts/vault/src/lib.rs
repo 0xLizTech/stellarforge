@@ -16,6 +16,7 @@ mod error;
 mod events;
 mod math;
 mod oracle;
+mod protocol_fee;
 #[cfg(test)]
 mod test;
 mod token;
@@ -23,17 +24,13 @@ mod token;
 pub use compliance::{ComplianceClient, ComplianceInterface};
 pub use error::VaultError;
 pub use events::{
-    AdminTransferred, Approve, Deposit, Paused, Redeem, SetOracles, Transfer, TransferFrom,
+    AdminTransferred, Approve, Deposit, Fee, FeesConfigured, ManagementFee, Paused, Redeem,
+    SetOracles, Transfer, TransferFrom, VaultFee,
 };
+pub use protocol_fee::{ProtocolFeeClient, ProtocolFeeInterface};
 pub use oracle::{
-    Asset, NavData, OptionalOracleSource, OracleSet, OracleSource, PriceData, Sep40OracleClient,
-    AdminTransferred, Approve, Deposit, FeesConfigured, ManagementFee, Paused, Redeem, SetOracles,
-    Transfer, TransferFrom, VaultFee,
-    AdminTransferred, Approve, Deposit, Fee, Paused, Redeem, SetOracles, Transfer, TransferFrom,
-};
-pub use oracle::{
-    Asset, NavData, OracleSet, OracleSource, PriceData, SecondaryOracle, Sep40OracleClient,
-    Sep40OracleInterface, BPS_DENOMINATOR, NAV_DECIMALS,
+    Asset, NavData, OptionalOracleSource, OracleSet, OracleSource, PriceData, SecondaryOracle,
+    Sep40OracleClient, Sep40OracleInterface, BPS_DENOMINATOR, NAV_DECIMALS,
 };
 pub use token::{UnderlyingTokenClient, UnderlyingTokenInterface};
 
@@ -54,6 +51,9 @@ const ORACLES_KEY: Symbol = symbol_short!("ORACLES");
 const FEES_KEY: Symbol = symbol_short!("FEES");
 const LAST_FEE_TIME_KEY: Symbol = symbol_short!("FEE_TIME");
 const FEE_REMAINDER_KEY: Symbol = symbol_short!("FEE_REM");
+/// Address of the protocol-wide fee switch contract this vault reads and
+/// pays into, absent when no global protocol fee applies (#340).
+const PROTOCOL_FEE_SOURCE_KEY: Symbol = symbol_short!("PFEE_SRC");
 const MAX_FEE_BPS: u32 = 500;
 const SECONDS_PER_YEAR: u64 = 31_536_000;
 
@@ -462,11 +462,10 @@ impl VaultContract {
         Self::accrue_management_fee(&env);
         let cfg = Self::config(env.clone());
         Self::require_compliant(&env, &from);
-        let shares = match amount.checked_mul(cfg.exchange_rate) {
-        let shares = match math::shares_for_deposit(amount, cfg.exchange_rate) {
         let fees = Self::fee_config(env.clone());
         let fee = Self::fee_amount(&env, amount, fees.deposit_bps);
-        let net_amount = amount - fee;
+        let (protocol_fee, protocol_treasury) = Self::protocol_fee_due(&env, amount);
+        let net_amount = amount - fee - protocol_fee;
         let shares = match net_amount.checked_mul(cfg.exchange_rate) {
             Some(s) => s,
             None => panic_with_error!(&env, VaultError::Overflow),
@@ -496,6 +495,20 @@ impl VaultContract {
                 recipient,
                 amount: fee,
                 operation: Symbol::new(&env, "deposit"),
+            }
+            .publish(&env);
+        }
+        if protocol_fee > 0 {
+            let treasury = protocol_treasury.clone().unwrap();
+            UnderlyingTokenClient::new(&env, &cfg.underlying).transfer(
+                &env.current_contract_address(),
+                MuxedAddress::from(treasury.clone()),
+                &protocol_fee,
+            );
+            events::Fee {
+                payer: from.clone(),
+                amount: protocol_fee,
+                recipient: treasury,
             }
             .publish(&env);
         }
@@ -551,10 +564,10 @@ impl VaultContract {
         };
         Self::require_unlocked(&env, &holder);
 
-        let units = shares / cfg.exchange_rate;
         let fees = Self::fee_config(env.clone());
         let fee = Self::fee_amount(&env, units, fees.redemption_bps);
-        let payout = units - fee;
+        let (protocol_fee, protocol_treasury) = Self::protocol_fee_due(&env, units);
+        let payout = units - fee - protocol_fee;
         let current_held = Self::underlying_held(env.clone());
         if current_held < units {
             panic_with_error!(&env, VaultError::InsufficientBalance);
@@ -581,6 +594,20 @@ impl VaultContract {
                 recipient,
                 amount: fee,
                 operation: Symbol::new(&env, "redeem"),
+            }
+            .publish(&env);
+        }
+        if protocol_fee > 0 {
+            let treasury = protocol_treasury.clone().unwrap();
+            UnderlyingTokenClient::new(&env, &cfg.underlying).transfer(
+                &env.current_contract_address(),
+                MuxedAddress::from(treasury.clone()),
+                &protocol_fee,
+            );
+            events::Fee {
+                payer: holder.clone(),
+                amount: protocol_fee,
+                recipient: treasury,
             }
             .publish(&env);
         }
@@ -814,6 +841,45 @@ impl VaultContract {
             recipient,
         }
         .publish(&env);
+    }
+
+    // ── Protocol-Wide Fee (#340) ─────────────────────────────────────────────
+
+    /// Points `deposit`/`redeem` at a protocol-fee contract to read the
+    /// current global rate and treasury from, or pass `None` to apply no
+    /// protocol-wide fee.
+    ///
+    /// Mirrors `set_compliance`/`set_oracles` (ADR-004): a structural binding
+    /// to whatever address is given, not a dependency on this crate's own
+    /// admin model, so the source can be swapped (a mock in tests, a
+    /// redeployed fee switch) without rebuilding this contract.
+    pub fn set_protocol_fee_source(env: Env, source: Option<Address>) {
+        Self::require_admin(&env);
+        match &source {
+            Some(addr) => env.storage().instance().set(&PROTOCOL_FEE_SOURCE_KEY, addr),
+            None => env.storage().instance().remove(&PROTOCOL_FEE_SOURCE_KEY),
+        }
+        extend_instance(&env);
+    }
+
+    pub fn protocol_fee_source(env: Env) -> Option<Address> {
+        env.storage().instance().get(&PROTOCOL_FEE_SOURCE_KEY)
+    }
+
+    /// The protocol-wide fee owed on `amount`, and where to pay it: `(0,
+    /// None)` when no protocol-fee source is configured, matching
+    /// `capped_weight`'s fail-open precedent in `governance` so this vault
+    /// stays usable and testable before an operator wires one up.
+    fn protocol_fee_due(env: &Env, amount: i128) -> (i128, Option<Address>) {
+        let Some(source) = Self::protocol_fee_source(env.clone()) else {
+            return (0, None);
+        };
+        let client = protocol_fee::ProtocolFeeClient::new(env, &source);
+        let bps = client.fee_bps();
+        if bps == 0 {
+            return (0, None);
+        }
+        (Self::fee_amount(env, amount, bps), Some(client.treasury()))
     }
 
     pub fn underlying_held(env: Env) -> i128 {
