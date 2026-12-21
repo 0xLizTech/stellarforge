@@ -10,6 +10,7 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@creit.tech/stellar-wallets-kit": "^2.8.0",
     "@stellarforge-protocol/sdk": "file:../../sdk",
     "next": "^15.1.0",
     "react": "^19.0.0",

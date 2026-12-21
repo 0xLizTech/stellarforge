@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import WalletConnect from "../components/WalletConnect";
 
 export const metadata: Metadata = {
   title: "StellarForge Dashboard",
@@ -10,7 +11,12 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <header>
+          <WalletConnect />
+        </header>
+        {children}
+      </body>
     </html>
   );
 }
