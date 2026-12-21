@@ -35,9 +35,9 @@ mod weight_source;
 
 pub use error::GovernanceError;
 pub use events::{
-    AdminTransferCancelled, AdminTransferProposed, AdminTransferred, DepositConfigured,
-    PassThresholdSet, ProposalCancelled, ProposalCreated, ProposalDepositRefunded,
-    ProposalFinalized, QuorumSet, VoteCast, WeightSourceSet,
+    AdminTransferCancelled, AdminTransferProposed, AdminTransferred, Delegated,
+    DepositConfigured, PassThresholdSet, ProposalCancelled, ProposalCreated,
+    ProposalDepositRefunded, ProposalFinalized, QuorumSet, Undelegated, VoteCast, WeightSourceSet,
 };
 pub use weight_source::{WeightSourceClient, WeightSourceInterface};
 
@@ -101,6 +101,20 @@ pub enum DataKey {
     /// identical content can be rejected by one lookup (#136) rather than a
     /// linear scan of every open proposal.
     ActiveProposalHash(BytesN<32>),
+    /// The address a delegator currently delegates their weight to, absent
+    /// when they are not delegating (#337).
+    DelegateOf(Address),
+    /// The weight a delegator contributed to their current delegate, read at
+    /// `delegate` time from the configured weight source. Stored alongside
+    /// `DelegateOf` (rather than recomputed from a live balance at
+    /// `undelegate` time) so `undelegate` removes exactly what `delegate`
+    /// added, even if the delegator's balance has since changed — the same
+    /// point-in-time compromise `vote`'s own capping already makes, not a new
+    /// one.
+    DelegatedAmount(Address),
+    /// Total weight currently delegated to this address by others, added to
+    /// its own weight-source balance when it votes.
+    DelegatedWeight(Address),
 }
 
 #[contracttype]
@@ -299,6 +313,14 @@ impl GovernanceContract {
         let already_voted: bool = env.storage().persistent().get(&vote_key).unwrap_or(false);
         if already_voted {
             panic_with_error!(&env, GovernanceError::AlreadyVoted);
+        }
+
+        // A voter who has delegated their weight away no longer votes
+        // directly (#337): their balance is already counted once, through
+        // their delegate's `capped_weight`. Letting them also vote here would
+        // count it twice.
+        if Self::delegate_of(env.clone(), voter.clone()).is_some() {
+            panic_with_error!(&env, GovernanceError::VoterHasDelegated);
         }
 
         // Cap the declared weight at the voter's current balance in the
@@ -772,20 +794,137 @@ impl GovernanceContract {
     }
 
     /// `weight`, capped at `voter`'s current balance in the configured
-    /// weight source. Returns `weight` unchanged when no source is
+    /// weight source plus whatever weight others currently delegate to
+    /// `voter` (#337). Returns `weight` unchanged when no source is
     /// configured, matching `rwa-asset::require_compliant`'s fail-open
     /// behaviour for the same reason: this contract must stay usable before
-    /// an operator has wired up a weight source.
+    /// an operator has wired up a weight source. Delegated weight is ignored
+    /// in that case too: it is only ever recorded as a balance read from the
+    /// same source (see `delegate`), so there is nothing to add when the
+    /// source itself is unconfigured.
     fn capped_weight(env: &Env, voter: &Address, weight: i128) -> i128 {
         let Some(source) = Self::weight_source(env.clone()) else {
             return weight;
         };
         let client = WeightSourceClient::new(env, &source);
         let balance = client.balance(voter);
-        if balance < weight {
-            balance.max(0)
+        let delegated = Self::delegated_weight(env.clone(), voter.clone());
+        let cap = balance.saturating_add(delegated);
+        if cap < weight {
+            cap.max(0)
         } else {
             weight
         }
+    }
+
+    // ── Delegation (#337) ───────────────────────────────────────────────────
+
+    /// Delegates `delegator`'s current weight-source balance to `delegate`,
+    /// so it counts once, toward `delegate`'s vote, instead of toward a
+    /// direct vote `delegator` no longer casts (`vote` rejects one while a
+    /// delegation is active).
+    ///
+    /// A delegator must `undelegate` before delegating to someone else;
+    /// requiring that instead of silently moving the delegation keeps the
+    /// weight taken off the old delegate and added to the new one as two
+    /// explicit, independently observable events rather than one that hides
+    /// the handover.
+    ///
+    /// Delegating to a delegate who has themself delegated away is allowed
+    /// (nothing here forbids it), but that incoming weight sits uncounted
+    /// until the chain's end delegates to nobody or votes directly: `vote`
+    /// only ever reads one hop of `delegated_weight`, it does not walk a
+    /// chain. Out of scope for #337's minimal "delegate and undelegate."
+    pub fn delegate(env: Env, delegator: Address, delegate: Address) {
+        delegator.require_auth();
+        if delegator == delegate {
+            panic_with_error!(&env, GovernanceError::CannotDelegateToSelf);
+        }
+        if Self::delegate_of(env.clone(), delegator.clone()).is_some() {
+            panic_with_error!(&env, GovernanceError::AlreadyDelegated);
+        }
+
+        let weight = match Self::weight_source(env.clone()) {
+            Some(source) => WeightSourceClient::new(&env, &source)
+                .balance(&delegator)
+                .max(0),
+            None => 0,
+        };
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::DelegateOf(delegator.clone()), &delegate);
+        env.storage().persistent().set(
+            &DataKey::DelegatedAmount(delegator.clone()),
+            &weight,
+        );
+        let total = Self::delegated_weight(env.clone(), delegate.clone());
+        let new_total = match total.checked_add(weight) {
+            Some(v) => v,
+            None => panic_with_error!(&env, GovernanceError::Overflow),
+        };
+        env.storage()
+            .persistent()
+            .set(&DataKey::DelegatedWeight(delegate.clone()), &new_total);
+
+        extend_persistent(&env, &DataKey::DelegateOf(delegator.clone()));
+        extend_persistent(&env, &DataKey::DelegatedAmount(delegator.clone()));
+        extend_persistent(&env, &DataKey::DelegatedWeight(delegate.clone()));
+
+        events::Delegated {
+            delegator,
+            delegate,
+            weight,
+        }
+        .publish(&env);
+    }
+
+    /// Clears `delegator`'s active delegation, removing exactly the weight
+    /// `delegate` recorded when it was made.
+    pub fn undelegate(env: Env, delegator: Address) {
+        delegator.require_auth();
+        let Some(delegate) = Self::delegate_of(env.clone(), delegator.clone()) else {
+            panic_with_error!(&env, GovernanceError::NoActiveDelegation);
+        };
+        let amount: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::DelegatedAmount(delegator.clone()))
+            .unwrap_or(0);
+
+        let total = Self::delegated_weight(env.clone(), delegate.clone());
+        env.storage().persistent().set(
+            &DataKey::DelegatedWeight(delegate.clone()),
+            &total.saturating_sub(amount).max(0),
+        );
+        env.storage()
+            .persistent()
+            .remove(&DataKey::DelegateOf(delegator.clone()));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::DelegatedAmount(delegator.clone()));
+
+        extend_persistent(&env, &DataKey::DelegatedWeight(delegate.clone()));
+
+        events::Undelegated {
+            delegator,
+            delegate,
+            weight: amount,
+        }
+        .publish(&env);
+    }
+
+    /// The address `delegator` currently delegates to, or `None`.
+    pub fn delegate_of(env: Env, delegator: Address) -> Option<Address> {
+        env.storage().persistent().get(&DataKey::DelegateOf(delegator))
+    }
+
+    /// Total weight currently delegated to `delegate` by others. Zero if
+    /// nobody currently delegates to it.
+    pub fn delegated_weight(env: Env, delegate: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::DelegatedWeight(delegate))
+            .unwrap_or(0)
     }
 }

@@ -144,3 +144,25 @@ pub struct PassThresholdSet {
     pub admin: Address,
     pub pass_threshold_bps: u32,
 }
+
+/// Published by `delegate` (#337). `weight` is the delegator's balance in the
+/// configured weight source at delegation time, which is exactly what
+/// `capped_weight` adds to `delegate`'s own cap from that moment on.
+#[contractevent(topics = ["delegate"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Delegated {
+    #[topic]
+    pub delegator: Address,
+    pub delegate: Address,
+    pub weight: i128,
+}
+
+/// Published by `undelegate` (#337).
+#[contractevent(topics = ["undelegate"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Undelegated {
+    #[topic]
+    pub delegator: Address,
+    pub delegate: Address,
+    pub weight: i128,
+}
