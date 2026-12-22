@@ -23,5 +23,10 @@
     "wasm": "oracle_adapter.wasm",
     "baseline_bytes": 20141,
     "max_bytes": 28672
+  },
+  "tranche": {
+    "wasm": "tranche.wasm",
+    "baseline_bytes": 0,
+    "max_bytes": 32768
   }
 }

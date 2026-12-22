@@ -321,7 +321,7 @@ We follow [Conventional Commits](https://www.conventionalcommits.org/):
 
 **Types:** `feat`, `fix`, `docs`, `test`, `refactor`, `chore`, `perf`
 
-**Scopes:** `rwa-asset`, `registry`, `compliance`, `governance`, `oracle-adapter`, `vault`, `common`, `sdk`, `ci`, `docs`, `deps`, `release`
+**Scopes:** `rwa-asset`, `registry`, `compliance`, `governance`, `oracle-adapter`, `vault`, `tranche`, `common`, `sdk`, `ci`, `docs`, `deps`, `release`
 
 This style is enforced. The **Commitlint** CI job runs `commitlint.config.cjs`
 against every commit in a pull request, and the local `commit-msg` hook runs the
