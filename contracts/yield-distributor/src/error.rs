@@ -14,5 +14,5 @@ pub enum YieldError {
     SnapshotLedgerNotClosed = 8,
     ZeroSharesAtSnapshot = 9,
     Overflow = 10,
-    NotCompliant = 11,
+    BatchLimitExceeded = 11,
 }

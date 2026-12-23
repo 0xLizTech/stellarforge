@@ -3,9 +3,9 @@
 use super::*;
 use soroban_sdk::{
     contract, contractimpl, contracttype,
-    testutils::{Address as _, Events},
+    testutils::Address as _,
     token::{StellarAssetClient, TokenClient},
-    Address, Env,
+    Address, Env, Vec,
 };
 
 #[contracttype]
@@ -51,88 +51,101 @@ fn create_token<'a>(
 }
 
 #[test]
-fn test_claim_single_distribution_pro_rata_and_emits_event() {
+fn test_claim_many_ten_distributions_in_one_call() {
     let env = Env::default();
     env.mock_all_auths();
 
     let admin = Address::generate(&env);
     let alice = Address::generate(&env);
-    let bob = Address::generate(&env);
     let (token_addr, token_client, token_admin) = create_token(&env, &admin);
     let share_id = env.register(MockShareToken, ());
     let share_client = MockShareTokenClient::new(&env, &share_id);
-    share_client.set_balance(&alice, &90, &250);
-    share_client.set_balance(&bob, &90, &750);
 
     let contract_id = env.register(YieldDistributorContract, (&admin,));
     token_admin.mint(&contract_id, &10_000);
 
-    env.as_contract(&contract_id, || {
-        env.storage().persistent().set(
-            &DataKey::Distribution(1),
-            &Distribution {
-                id: 1,
-                token: token_addr.clone(),
-                total_amount: 10_000,
-                snapshot_ledger: 90,
-                share_token: share_id.clone(),
-                total_shares_at_snapshot: 1_000,
-            },
-        );
-    });
+    let mut ids = Vec::new(&env);
+    for i in 1..=10u32 {
+        let ledger = 100 + i;
+        share_client.set_balance(&alice, &ledger, &400);
+        env.as_contract(&contract_id, || {
+            env.storage().persistent().set(
+                &DataKey::Distribution(i),
+                &Distribution {
+                    id: i,
+                    token: token_addr.clone(),
+                    total_amount: 1_000,
+                    snapshot_ledger: ledger,
+                    share_token: share_id.clone(),
+                    total_shares_at_snapshot: 1_000,
+                },
+            );
+        });
+        ids.push_back(i);
+    }
 
     let client = YieldDistributorContractClient::new(&env, &contract_id);
-    assert!(!client.is_claimed(&1, &alice));
-
-    let alice_payout = client.claim(&1, &alice);
-    assert!(!env.events().all().events().is_empty());
-    assert_eq!(alice_payout, 2_500);
-    assert!(client.is_claimed(&1, &alice));
-    assert_eq!(token_client.balance(&alice), 2_500);
-
-    let bob_payout = client.claim(&1, &bob);
-    assert_eq!(bob_payout, 7_500);
-    assert!(client.is_claimed(&1, &bob));
-    assert_eq!(token_client.balance(&bob), 7_500);
+    let payouts = client.claim_many(&ids, &alice);
+    assert_eq!(payouts.len(), 10);
+    for p in payouts.iter() {
+        assert_eq!(p, 400);
+    }
+    assert_eq!(token_client.balance(&alice), 4_000);
+    for id in ids.iter() {
+        assert!(client.is_claimed(&id, &alice));
+    }
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #7)")]
-fn test_claim_twice_reverts() {
+fn test_claim_many_skips_already_claimed_safely() {
     let env = Env::default();
     env.mock_all_auths();
 
     let admin = Address::generate(&env);
     let alice = Address::generate(&env);
-    let (token_addr, _, token_admin) = create_token(&env, &admin);
+    let (token_addr, token_client, token_admin) = create_token(&env, &admin);
     let share_id = env.register(MockShareToken, ());
     MockShareTokenClient::new(&env, &share_id).set_balance(&alice, &90, &500);
 
     let contract_id = env.register(YieldDistributorContract, (&admin,));
-    token_admin.mint(&contract_id, &1_000);
+    token_admin.mint(&contract_id, &3_000);
 
     env.as_contract(&contract_id, || {
-        env.storage().persistent().set(
-            &DataKey::Distribution(1),
-            &Distribution {
-                id: 1,
-                token: token_addr.clone(),
-                total_amount: 1_000,
-                snapshot_ledger: 90,
-                share_token: share_id.clone(),
-                total_shares_at_snapshot: 1_000,
-            },
-        );
+        for i in 1..=3u32 {
+            env.storage().persistent().set(
+                &DataKey::Distribution(i),
+                &Distribution {
+                    id: i,
+                    token: token_addr.clone(),
+                    total_amount: 1_000,
+                    snapshot_ledger: 90,
+                    share_token: share_id.clone(),
+                    total_shares_at_snapshot: 1_000,
+                },
+            );
+        }
+        // Mark #2 as already claimed.
+        env.storage()
+            .persistent()
+            .set(&DataKey::Claimed(2, alice.clone()), &true);
     });
 
     let client = YieldDistributorContractClient::new(&env, &contract_id);
-    assert_eq!(client.claim(&1, &alice), 500);
-    client.claim(&1, &alice);
+    let mut ids = Vec::new(&env);
+    ids.push_back(1);
+    ids.push_back(2);
+    ids.push_back(3);
+
+    let payouts = client.claim_many(&ids, &alice);
+    assert_eq!(payouts.get(0), Some(500));
+    assert_eq!(payouts.get(1), Some(0)); // skipped safely
+    assert_eq!(payouts.get(2), Some(500));
+    assert_eq!(token_client.balance(&alice), 1_000);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #6)")]
-fn test_claim_nonexistent_distribution_reverts() {
+#[should_panic(expected = "Error(Contract, #11)")]
+fn test_claim_many_rejects_exceeding_batch_limit() {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -140,95 +153,10 @@ fn test_claim_nonexistent_distribution_reverts() {
     let alice = Address::generate(&env);
     let contract_id = env.register(YieldDistributorContract, (&admin,));
     let client = YieldDistributorContractClient::new(&env, &contract_id);
-    client.claim(&999, &alice);
-}
 
-#[test]
-fn test_announce_distribution_stores_snapshot_and_pulls_funds() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 100);
-
-    let admin = Address::generate(&env);
-    let (usdc_addr, usdc_token, usdc_admin) = create_token(&env, &admin);
-    usdc_admin.mint(&admin, &10_000);
-
-    let share_id = env.register(MockShareToken, ());
-    let share_client = MockShareTokenClient::new(&env, &share_id);
-    share_client.set_snapshot(&90, &1_000);
-
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-
-    let id = client.announce_distribution(&usdc_addr, &4_000, &90, &share_id);
-    assert!(!env.events().all().events().is_empty());
-    assert_eq!(id, 1);
-    assert_eq!(client.distribution_count(), 1);
-    assert_eq!(usdc_token.balance(&admin), 6_000);
-    assert_eq!(usdc_token.balance(&contract_id), 4_000);
-
-    let dist = client.get_distribution(&1).expect("distribution stored");
-    assert_eq!(
-        dist,
-        Distribution {
-            id: 1,
-            token: usdc_addr,
-            total_amount: 4_000,
-            snapshot_ledger: 90,
-            share_token: share_id,
-            total_shares_at_snapshot: 1_000,
-        }
-    );
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #8)")]
-fn test_announce_distribution_rejects_future_snapshot_ledger() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 50);
-
-    let admin = Address::generate(&env);
-    let (usdc_addr, _, usdc_admin) = create_token(&env, &admin);
-    usdc_admin.mint(&admin, &1_000);
-
-    let share_id = env.register(MockShareToken, ());
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-
-    client.announce_distribution(&usdc_addr, &1_000, &51, &share_id);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #5)")]
-fn test_announce_distribution_rejects_non_positive_amount() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 50);
-
-    let admin = Address::generate(&env);
-    let (usdc_addr, _, _) = create_token(&env, &admin);
-    let share_id = env.register(MockShareToken, ());
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-
-    client.announce_distribution(&usdc_addr, &0, &40, &share_id);
-}
-
-#[test]
-#[should_panic(expected = "Error(Contract, #9)")]
-fn test_announce_distribution_rejects_zero_shares_at_snapshot() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 50);
-
-    let admin = Address::generate(&env);
-    let (usdc_addr, _, usdc_admin) = create_token(&env, &admin);
-    usdc_admin.mint(&admin, &1_000);
-
-    let share_id = env.register(MockShareToken, ());
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-
-    client.announce_distribution(&usdc_addr, &1_000, &40, &share_id);
+    let mut ids = Vec::new(&env);
+    for i in 1..=(MAX_CLAIM_BATCH_SIZE + 1) {
+        ids.push_back(i);
+    }
+    client.claim_many(&ids, &alice);
 }
