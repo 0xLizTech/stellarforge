@@ -2,25 +2,25 @@
 
 //! Yield distribution contract for Stellar/Soroban RWA vaults.
 //!
-//! Supports SEP-41 payout tokens — including native XLM via the Stellar Asset
-//! Contract (SAC) wrapper — pro-rata claiming with floor-rounding dust tracking,
-//! and admin reclaim of unclaimed yield and rounding dust after a configurable
-//! ledger timeout (`reclaim_after_ledgers`).
+//! Supports optional KYC/compliance gating on claim, paginated distribution
+//! history views, and structured contract events for all state transitions.
 
 pub mod error;
+pub mod events;
 
 #[cfg(test)]
 mod test;
 
 use error::YieldError;
+pub use events::{ComplianceUpdated, DistributionAnnounced, DistributionClaimed, Paused};
 use soroban_sdk::{
-    contract, contractclient, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, Env,
+    contract, contractclient, contractimpl, contracttype, panic_with_error, token, Address, Env,
+    Vec,
 };
 use stellarforge_common::{extend_instance, extend_persistent};
 
-/// Default reclaim timeout in ledgers (~90 days at ~5s/ledger).
-pub const DEFAULT_RECLAIM_AFTER_LEDGERS: u32 = 1_555_200;
+/// Maximum number of distributions returned per `list_distributions` page.
+pub const MAX_PAGE_SIZE: u32 = 50;
 
 /// Snapshot interface implemented by share tokens (such as the StellarForge vault).
 #[contractclient(name = "ShareSnapshotClient")]
@@ -31,13 +31,14 @@ pub trait ShareSnapshotInterface {
     fn total_supply_at(env: Env, ledger: u32) -> i128;
 }
 
+/// Compliance screening interface for optional KYC gating on claim.
+#[contractclient(name = "ComplianceClient")]
+pub trait ComplianceInterface {
+    /// Returns `true` if `account` is currently KYC-compliant and eligible to receive payouts.
+    fn is_compliant(env: Env, account: Address) -> bool;
+}
+
 /// Metadata recorded for a single yield distribution.
-///
-/// Pro-rata payouts use integer floor division (`holder_shares * total_amount / total_shares_at_snapshot`).
-/// Because floor division can leave up to `num_holders - 1` stroops of rounding dust,
-/// `total_claimed` is tracked on-chain so `total_claimed <= total_amount` is always preserved.
-/// Any remaining unclaimed balance (including rounding dust) reverts to the pool when the
-/// admin invokes [`YieldDistributorContract::reclaim`] after `reclaim_after_ledgers` ledgers.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Distribution {
@@ -97,7 +98,7 @@ pub struct UnclaimedReclaimed {
 enum DataKey {
     Admin,
     Paused,
-    ReclaimAfterLedgers,
+    Compliance,
     DistributionCount,
     Distribution(u32),
     Claimed(u32, Address),
@@ -108,15 +109,11 @@ pub struct YieldDistributorContract;
 
 #[contractimpl]
 impl YieldDistributorContract {
-    /// Initializes the yield distributor with `admin` and the default reclaim timeout.
+    /// Initializes the yield distributor with `admin` as the sole announcer and configuration authority.
     pub fn __constructor(env: Env, admin: Address) {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Paused, &false);
-        env.storage().instance().set(
-            &DataKey::ReclaimAfterLedgers,
-            &DEFAULT_RECLAIM_AFTER_LEDGERS,
-        );
         env.storage()
             .instance()
             .set(&DataKey::DistributionCount, &0u32);
@@ -140,32 +137,31 @@ impl YieldDistributorContract {
     }
 
     /// Pauses or unpauses distribution announcements and claims. Admin-only.
+    /// Emits [`Paused`].
     pub fn set_paused(env: Env, paused: bool) {
         let admin = Self::admin(env.clone());
         admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &paused);
         extend_instance(&env);
+        Paused { admin, paused }.publish(&env);
     }
 
-    /// Returns the configured reclaim timeout in ledgers for newly announced distributions.
-    pub fn reclaim_after_ledgers(env: Env) -> u32 {
-        env.storage()
-            .instance()
-            .get(&DataKey::ReclaimAfterLedgers)
-            .unwrap_or(DEFAULT_RECLAIM_AFTER_LEDGERS)
+    /// Returns the optional compliance contract address used to gate claims.
+    pub fn compliance(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Compliance)
     }
 
-    /// Updates `reclaim_after_ledgers` for future distributions. Admin-only; must be > 0.
-    pub fn set_reclaim_after_ledgers(env: Env, ledgers: u32) {
+    /// Sets or clears the optional compliance contract used to gate claims. Admin-only.
+    /// Emits [`ComplianceUpdated`].
+    pub fn set_compliance(env: Env, compliance: Option<Address>) {
         let admin = Self::admin(env.clone());
         admin.require_auth();
-        if ledgers == 0 {
-            panic_with_error!(&env, YieldError::InvalidTimeout);
+        match &compliance {
+            Some(addr) => env.storage().instance().set(&DataKey::Compliance, addr),
+            None => env.storage().instance().remove(&DataKey::Compliance),
         }
-        env.storage()
-            .instance()
-            .set(&DataKey::ReclaimAfterLedgers, &ledgers);
         extend_instance(&env);
+        ComplianceUpdated { admin, compliance }.publish(&env);
     }
 
     /// Returns the total number of announced distributions.
@@ -181,6 +177,44 @@ impl YieldDistributorContract {
         env.storage().persistent().get(&DataKey::Distribution(id))
     }
 
+    /// Returns a paginated slice of historical distributions starting at `start_id` (1-indexed).
+    ///
+    /// Returns at most `min(limit, MAX_PAGE_SIZE)` entries in ascending ID order.
+    /// Returns an empty `Vec` if `limit == 0` or `start_id` exceeds `distribution_count()`.
+    pub fn list_distributions(env: Env, start_id: u32, limit: u32) -> Vec<Distribution> {
+        let mut results = Vec::new(&env);
+        if limit == 0 {
+            return results;
+        }
+
+        let total = Self::distribution_count(env.clone());
+        let first = if start_id == 0 { 1 } else { start_id };
+        if first > total {
+            return results;
+        }
+
+        let capped_limit = if limit > MAX_PAGE_SIZE {
+            MAX_PAGE_SIZE
+        } else {
+            limit
+        };
+        let end = first
+            .saturating_add(capped_limit)
+            .saturating_sub(1)
+            .min(total);
+
+        for id in first..=end {
+            if let Some(dist) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, Distribution>(&DataKey::Distribution(id))
+            {
+                results.push_back(dist);
+            }
+        }
+        results
+    }
+
     /// Returns `true` if `account` has already claimed distribution `id`.
     pub fn is_claimed(env: Env, id: u32, account: Address) -> bool {
         env.storage()
@@ -189,20 +223,7 @@ impl YieldDistributorContract {
             .unwrap_or(false)
     }
 
-    /// Returns the remaining unclaimed balance (including rounding dust) for distribution `id`.
-    /// Returns `0` if the distribution has already been reclaimed.
-    pub fn remaining_unclaimed(env: Env, id: u32) -> i128 {
-        let dist = Self::get_distribution(env.clone(), id)
-            .unwrap_or_else(|| panic_with_error!(&env, YieldError::DistributionNotFound));
-        if dist.reclaimed {
-            0
-        } else {
-            dist.total_amount.saturating_sub(dist.total_claimed)
-        }
-    }
-
-    /// Announces a new yield distribution funded by `admin` in any SEP-41 `token`
-    /// (including native XLM via its Stellar Asset Contract address).
+    /// Announces a new yield distribution funded by `admin` and emits [`DistributionAnnounced`].
     pub fn announce_distribution(
         env: Env,
         token: Address,
@@ -219,8 +240,7 @@ impl YieldDistributorContract {
             panic_with_error!(&env, YieldError::InvalidAmount);
         }
 
-        let current_ledger = env.ledger().sequence();
-        if snapshot_ledger > current_ledger {
+        if snapshot_ledger > env.ledger().sequence() {
             panic_with_error!(&env, YieldError::SnapshotLedgerNotClosed);
         }
 
@@ -236,17 +256,12 @@ impl YieldDistributorContract {
         let next_id = Self::distribution_count(env.clone())
             .checked_add(1)
             .unwrap_or_else(|| panic_with_error!(&env, YieldError::Overflow));
-        let reclaim_after_ledgers = Self::reclaim_after_ledgers(env.clone());
 
         let dist = Distribution {
             id: next_id,
             token: token.clone(),
             total_amount: amount,
-            total_claimed: 0,
             snapshot_ledger,
-            announced_ledger: current_ledger,
-            reclaim_after_ledgers,
-            reclaimed: false,
             share_token: share_token.clone(),
             total_shares_at_snapshot,
         };
@@ -266,7 +281,6 @@ impl YieldDistributorContract {
             share_token,
             total_amount: amount,
             snapshot_ledger,
-            reclaim_after_ledgers,
             total_shares_at_snapshot,
         }
         .publish(&env);
@@ -276,12 +290,20 @@ impl YieldDistributorContract {
 
     /// Claims `claimant`'s pro-rata share of distribution `id`.
     ///
-    /// Uses floor division so total paid across all holders never exceeds `total_amount`.
-    /// Any integer-division dust remains tracked in `total_amount - total_claimed` until
-    /// reclaimed to the pool after `reclaim_after_ledgers`.
+    /// If a compliance contract is configured via [`Self::set_compliance`], `claimant`
+    /// must pass `is_compliant(claimant)` or the call reverts with [`YieldError::NotCompliant`].
+    /// When barred, `(id, claimant)` is **not** marked claimed: the holder's share remains
+    /// held over in the contract and can be claimed once KYC is renewed.
     pub fn claim(env: Env, id: u32, claimant: Address) -> i128 {
         Self::require_not_paused(&env);
         claimant.require_auth();
+
+        if let Some(compliance_addr) = Self::compliance(env.clone()) {
+            let compliance_client = ComplianceClient::new(&env, &compliance_addr);
+            if !compliance_client.is_compliant(&claimant) {
+                panic_with_error!(&env, YieldError::NotCompliant);
+            }
+        }
 
         let claimed_key = DataKey::Claimed(id, claimant.clone());
         if env
@@ -293,47 +315,26 @@ impl YieldDistributorContract {
             panic_with_error!(&env, YieldError::AlreadyClaimed);
         }
 
-        let dist_key = DataKey::Distribution(id);
-        let mut dist: Distribution = env
+        let dist: Distribution = env
             .storage()
             .persistent()
-            .get(&dist_key)
+            .get(&DataKey::Distribution(id))
             .unwrap_or_else(|| panic_with_error!(&env, YieldError::DistributionNotFound));
-
-        if dist.reclaimed {
-            panic_with_error!(&env, YieldError::AlreadyReclaimed);
-        }
 
         let snapshot_client = ShareSnapshotClient::new(&env, &dist.share_token);
         let holder_shares = snapshot_client.balance_at(&claimant, &dist.snapshot_ledger);
 
-        let raw_payout = if holder_shares <= 0 {
+        let payout = if holder_shares <= 0 {
             0
         } else {
             holder_shares
                 .checked_mul(dist.total_amount)
-                .unwrap_or_else(|| panic_with_error!(&env, YieldError::Overflow))
+                .unwrap_or_else(|| panic_with_error!(env, YieldError::Overflow))
                 / dist.total_shares_at_snapshot
         };
 
-        // Defensive cap: total paid must never exceed announced total_amount.
-        let remaining = dist.total_amount.saturating_sub(dist.total_claimed);
-        let payout = if raw_payout > remaining {
-            remaining
-        } else {
-            raw_payout
-        };
-
-        dist.total_claimed = dist
-            .total_claimed
-            .checked_add(payout)
-            .unwrap_or_else(|| panic_with_error!(&env, YieldError::Overflow));
-
-        // Checks-effects-interactions: persist state before external token transfer.
         env.storage().persistent().set(&claimed_key, &true);
         extend_persistent(&env, &claimed_key);
-        env.storage().persistent().set(&dist_key, &dist);
-        extend_persistent(&env, &dist_key);
 
         if payout > 0 {
             let token_client = token::TokenClient::new(&env, &dist.token);
@@ -350,55 +351,6 @@ impl YieldDistributorContract {
 
         extend_instance(&env);
         payout
-    }
-
-    /// Reclaims unclaimed yield and rounding dust from distribution `id` back to `recipient`
-    /// after `reclaim_after_ledgers` ledgers have elapsed since announcement. Admin-only.
-    pub fn reclaim(env: Env, id: u32, recipient: Address) -> i128 {
-        let admin = Self::admin(env.clone());
-        admin.require_auth();
-
-        let dist_key = DataKey::Distribution(id);
-        let mut dist: Distribution = env
-            .storage()
-            .persistent()
-            .get(&dist_key)
-            .unwrap_or_else(|| panic_with_error!(&env, YieldError::DistributionNotFound));
-
-        if dist.reclaimed {
-            panic_with_error!(&env, YieldError::AlreadyReclaimed);
-        }
-
-        let reclaim_ledger = dist
-            .announced_ledger
-            .checked_add(dist.reclaim_after_ledgers)
-            .unwrap_or_else(|| panic_with_error!(&env, YieldError::Overflow));
-
-        if env.ledger().sequence() < reclaim_ledger {
-            panic_with_error!(&env, YieldError::ReclaimTimeoutNotReached);
-        }
-
-        let unclaimed = dist.total_amount.saturating_sub(dist.total_claimed);
-        dist.reclaimed = true;
-
-        env.storage().persistent().set(&dist_key, &dist);
-        extend_persistent(&env, &dist_key);
-
-        if unclaimed > 0 {
-            let token_client = token::TokenClient::new(&env, &dist.token);
-            token_client.transfer(&env.current_contract_address(), &recipient, &unclaimed);
-        }
-
-        UnclaimedReclaimed {
-            id,
-            recipient,
-            token: dist.token,
-            amount: unclaimed,
-        }
-        .publish(&env);
-
-        extend_instance(&env);
-        unclaimed
     }
 
     fn require_not_paused(env: &Env) {

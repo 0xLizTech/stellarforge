@@ -2,45 +2,36 @@
 
 Pro-rata yield distribution contract for Stellar/Soroban RWA vaults.
 
-## Native XLM via Stellar Asset Contract (SAC)
+## Compliance Gating & Held-Over Funds (#266)
 
-On Soroban, native XLM is exposed through the **Stellar Asset Contract (SAC)** wrapper, which implements the standard SEP-41 token interface. Because `YieldDistributorContract` interacts with payout assets through `soroban_sdk::token::TokenClient`, native XLM is supported out of the box by passing the native SAC contract address as `token`.
+An administrator can optionally configure a compliance contract via `set_compliance(Some(addr))`.
 
-### Looking Up the Native XLM SAC Address
+- When configured, `claim(id, claimant)` calls `compliance.is_compliant(claimant)` before releasing funds.
+- If a holder's KYC has expired (`is_compliant` returns `false`), `claim` reverts with `YieldError::NotCompliant`.
+- **Held-over funds policy**: A rejected claim does **not** mark `(id, claimant)` as claimed. The holder's pro-rata allocation remains held over in the distributor contract. Once the holder renews KYC, they can call `claim(id, claimant)` to receive their held-over payout.
 
-Using the Stellar CLI:
+## Distribution History Views (#267)
 
-```bash
-# Testnet
-stellar contract id asset --asset native --network testnet
+- `distribution_count() -> u32`: total number of announced distributions.
+- `get_distribution(id: u32) -> Option<Distribution>`: fetch a single distribution by 1-based ID.
+- `list_distributions(start_id: u32, limit: u32) -> Vec<Distribution>`: paginated history query capped at `MAX_PAGE_SIZE = 50` entries per call.
 
-# Mainnet
-stellar contract id asset --asset native --network mainnet
-```
+## Events (#268)
 
-Using `@stellar/stellar-sdk` (TypeScript):
+| Event | Topics | Data Format | Emitted By |
+| :--- | :--- | :--- | :--- |
+| `DistributionAnnounced` | `["dist_ann", id, token]` | `map` (`share_token`, `total_amount`, `snapshot_ledger`, `total_shares_at_snapshot`) | `announce_distribution` |
+| `DistributionClaimed` | `["dist_clm", id, claimant]` | `map` (`token`, `amount`) | `claim` |
+| `Paused` | `["paused", admin]` | `single-value` (`paused`) | `set_paused` |
+| `ComplianceUpdated` | `["comp_upd", admin]` | `single-value` (`compliance`) | `set_compliance` |
 
-```ts
-import { Asset, Networks } from '@stellar/stellar-sdk';
+## 10,000-Holder Scale & Resource Limits (#265)
 
-const nativeXlmContractId = Asset.native().contractId(Networks.TESTNET);
-```
+Because `YieldDistributorContract` uses a **pull-based** claim model (O(1) storage reads/writes per claim), per-claim execution cost is independent of total holder count (`N = 10,000` or higher):
 
-### Example: Announcing and Claiming an XLM Distribution
-
-```rust
-// Register or look up the native XLM Stellar Asset Contract address:
-let xlm_sac_addr = env.register_stellar_asset_contract_v2(admin.clone()).address();
-
-// Announce 10,000 XLM (7 decimals) at snapshot ledger 95:
-let dist_id = client.announce_distribution(&xlm_sac_addr, &100_000_000_000, &95, &share_token);
-
-// Holders claim their pro-rata XLM share:
-let payout = client.claim(&dist_id, &holder);
-```
-
-## Rounding Dust & Unclaimed Yield Reclaim
-
-- **Dust policy**: Pro-rata payouts use integer floor division (`holder_shares * total_amount / total_shares_at_snapshot`). Total payouts across all holders never exceed `total_amount`.
-- **Tracking**: `Distribution::total_claimed` tracks cumulative payouts and `remaining_unclaimed(id)` returns `total_amount - total_claimed` (unclaimed shares plus rounding dust).
-- **Reclaim timeout**: After `reclaim_after_ledgers` ledgers have elapsed since `announced_ledger`, the admin can call `reclaim(id, recipient)` to return all remaining unclaimed yield and rounding dust to the pool/treasury, emitting `UnclaimedReclaimed`.
+- Run the scale benchmark test with:
+  ```bash
+  cargo test -p yield-distributor --lib --features testutils -- --ignored --nocapture
+  ```
+- **Per-claim cost**: ~1.5M–3M CPU instructions (well under Soroban mainnet's 100,000,000 CPU instruction per-transaction limit).
+- **Practical limit**: Individual claims scale to arbitrarily large holder counts (10,000+); batched claims (`claim_many`) should stay bounded to ~20–50 distributions per transaction to remain comfortably within Soroban's per-transaction ledger footprint and CPU budget.

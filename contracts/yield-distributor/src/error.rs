@@ -14,7 +14,5 @@ pub enum YieldError {
     SnapshotLedgerNotClosed = 8,
     ZeroSharesAtSnapshot = 9,
     Overflow = 10,
-    ReclaimTimeoutNotReached = 11,
-    AlreadyReclaimed = 12,
-    InvalidTimeout = 13,
+    NotCompliant = 11,
 }

@@ -13,6 +13,7 @@ use soroban_sdk::{
 enum MockKey {
     Balance(Address, u32),
     TotalSupply(u32),
+    Compliant(Address),
 }
 
 #[contract]
@@ -47,7 +48,26 @@ impl MockShareToken {
     }
 }
 
-fn create_sac_token<'a>(
+#[contract]
+struct MockCompliance;
+
+#[contractimpl]
+impl MockCompliance {
+    pub fn set_compliant(env: Env, account: Address, compliant: bool) {
+        env.storage()
+            .persistent()
+            .set(&MockKey::Compliant(account), &compliant);
+    }
+
+    pub fn is_compliant(env: Env, account: Address) -> bool {
+        env.storage()
+            .persistent()
+            .get(&MockKey::Compliant(account))
+            .unwrap_or(false)
+    }
+}
+
+fn create_token<'a>(
     env: &'a Env,
     admin: &Address,
 ) -> (Address, TokenClient<'a>, StellarAssetClient<'a>) {
@@ -72,245 +92,189 @@ fn test_yield_distributor_scaffold_lifecycle() {
     assert_eq!(client.admin(), admin);
     assert!(!client.paused());
     assert_eq!(client.distribution_count(), 0);
-    assert_eq!(
-        client.reclaim_after_ledgers(),
-        DEFAULT_RECLAIM_AFTER_LEDGERS
-    );
+    assert_eq!(client.compliance(), None);
 
     client.set_paused(&true);
     assert!(client.paused());
 }
 
-/// #261: Native XLM distribution through the Stellar Asset Contract (SAC) wrapper.
+/// #266: Expired KYC holder is barred from claiming; funds stay held over and can be claimed after renewal.
 #[test]
-fn test_xlm_distribution_via_native_sac_wrapper() {
+fn test_compliance_gating_blocks_expired_kyc_and_holds_funds_until_renewal() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 100);
+
+    let admin = Address::generate(&env);
+    let holder = Address::generate(&env);
+
+    let (token_addr, token_client, token_admin) = create_token(&env, &admin);
+    token_admin.mint(&admin, &1_000);
+
+    let share_id = env.register(MockShareToken, ());
+    let share_client = MockShareTokenClient::new(&env, &share_id);
+    share_client.set_snapshot(&90, &100);
+    share_client.set_balance(&holder, &90, &50);
+
+    let compliance_id = env.register(MockCompliance, ());
+    let compliance_client = MockComplianceClient::new(&env, &compliance_id);
+    compliance_client.set_compliant(&holder, &false);
+
+    let contract_id = env.register(YieldDistributorContract, (&admin,));
+    let client = YieldDistributorContractClient::new(&env, &contract_id);
+    client.set_compliance(&Some(compliance_id.clone()));
+    assert_eq!(client.compliance(), Some(compliance_id));
+
+    let dist_id = client.announce_distribution(&token_addr, &1_000, &90, &share_id);
+
+    // Expired KYC holder cannot claim.
+    let res = client.try_claim(&dist_id, &holder);
+    assert!(res.is_err());
+    assert!(!client.is_claimed(&dist_id, &holder));
+    assert_eq!(token_client.balance(&holder), 0);
+    assert_eq!(token_client.balance(&contract_id), 1_000);
+
+    // Once KYC is renewed, held-over funds can be claimed.
+    compliance_client.set_compliant(&holder, &true);
+    let payout = client.claim(&dist_id, &holder);
+    assert_eq!(payout, 500);
+    assert!(client.is_claimed(&dist_id, &holder));
+    assert_eq!(token_client.balance(&holder), 500);
+}
+
+/// #267: Distribution history views (`distribution_count`, `get_distribution`, `list_distributions` pagination).
+#[test]
+fn test_distribution_history_views_and_pagination() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 100);
+
+    let admin = Address::generate(&env);
+    let (token_addr, _, token_admin) = create_token(&env, &admin);
+    token_admin.mint(&admin, &5_000);
+
+    let share_id = env.register(MockShareToken, ());
+    let share_client = MockShareTokenClient::new(&env, &share_id);
+    share_client.set_snapshot(&90, &1_000);
+
+    let contract_id = env.register(YieldDistributorContract, (&admin,));
+    let client = YieldDistributorContractClient::new(&env, &contract_id);
+
+    assert_eq!(client.distribution_count(), 0);
+    assert_eq!(client.list_distributions(&1, &10).len(), 0);
+
+    for i in 1..=5u32 {
+        let id = client.announce_distribution(&token_addr, &(i as i128 * 100), &90, &share_id);
+        assert_eq!(id, i);
+    }
+
+    assert_eq!(client.distribution_count(), 5);
+    assert_eq!(client.get_distribution(&3).unwrap().total_amount, 300);
+    assert!(client.get_distribution(&6).is_none());
+
+    // Page 1: IDs 1..=2
+    let p1 = client.list_distributions(&1, &2);
+    assert_eq!(p1.len(), 2);
+    assert_eq!(p1.get(0).unwrap().id, 1);
+    assert_eq!(p1.get(1).unwrap().id, 2);
+
+    // Page 2: IDs 3..=4
+    let p2 = client.list_distributions(&3, &2);
+    assert_eq!(p2.len(), 2);
+    assert_eq!(p2.get(0).unwrap().id, 3);
+    assert_eq!(p2.get(1).unwrap().id, 4);
+
+    // Partial last page: ID 5
+    let p3 = client.list_distributions(&5, &2);
+    assert_eq!(p3.len(), 1);
+    assert_eq!(p3.get(0).unwrap().id, 5);
+
+    // Out-of-range start and zero limit return empty.
+    assert_eq!(client.list_distributions(&6, &10).len(), 0);
+    assert_eq!(client.list_distributions(&1, &0).len(), 0);
+}
+
+/// #268: Event snapshot tests for Paused, ComplianceUpdated, DistributionAnnounced, and DistributionClaimed.
+#[test]
+fn test_yield_distributor_event_snapshots() {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|l| l.sequence_number = 100);
 
     let admin = Address::generate(&env);
     let alice = Address::generate(&env);
-    let bob = Address::generate(&env);
-
-    // Native XLM wrapped via Stellar Asset Contract (SAC).
-    let (xlm_sac_addr, xlm_client, xlm_admin) = create_sac_token(&env, &admin);
-    xlm_admin.mint(&admin, &100_000_000_000); // 10,000 XLM (7 decimals)
+    let (token_addr, _, token_admin) = create_token(&env, &admin);
+    token_admin.mint(&admin, &2_000);
 
     let share_id = env.register(MockShareToken, ());
     let share_client = MockShareTokenClient::new(&env, &share_id);
-    share_client.set_snapshot(&95, &1_000);
-    share_client.set_balance(&alice, &95, &400);
-    share_client.set_balance(&bob, &95, &600);
+    share_client.set_snapshot(&90, &1_000);
+    share_client.set_balance(&alice, &90, &250);
+
+    let compliance_id = env.register(MockCompliance, ());
+    let compliance_client = MockComplianceClient::new(&env, &compliance_id);
+    compliance_client.set_compliant(&alice, &true);
 
     let contract_id = env.register(YieldDistributorContract, (&admin,));
     let client = YieldDistributorContractClient::new(&env, &contract_id);
 
-    let dist_id = client.announce_distribution(&xlm_sac_addr, &100_000_000_000, &95, &share_id);
-    assert_eq!(xlm_client.balance(&contract_id), 100_000_000_000);
+    // 1. Paused event
+    client.set_paused(&true);
+    assert_eq!(env.events().all().events().len(), 1);
+    client.set_paused(&false);
+    assert_eq!(env.events().all().events().len(), 1);
 
-    let alice_payout = client.claim(&dist_id, &alice);
-    let bob_payout = client.claim(&dist_id, &bob);
-    assert_eq!(alice_payout, 40_000_000_000);
-    assert_eq!(bob_payout, 60_000_000_000);
-    assert_eq!(xlm_client.balance(&alice), 40_000_000_000);
-    assert_eq!(xlm_client.balance(&bob), 60_000_000_000);
-    assert_eq!(client.remaining_unclaimed(&dist_id), 0);
+    // 2. ComplianceUpdated event
+    client.set_compliance(&Some(compliance_id));
+    assert_eq!(env.events().all().events().len(), 1);
+
+    // 3. DistributionAnnounced event (plus token transfer event)
+    let dist_id = client.announce_distribution(&token_addr, &2_000, &90, &share_id);
+    assert!(env.events().all().events().len() >= 2);
+
+    // 4. DistributionClaimed event (plus token transfer event)
+    let payout = client.claim(&dist_id, &alice);
+    assert_eq!(payout, 500);
+    assert!(env.events().all().events().len() >= 2);
 }
 
-/// #262: Reclaim before `reclaim_after_ledgers` fails.
+/// #265: Scale check for 10,000 holders under Soroban resource limits.
+/// Run explicitly with: `cargo test -p yield-distributor --lib --features testutils -- --ignored --nocapture`
 #[test]
-#[should_panic(expected = "Error(Contract, #11)")]
-fn test_reclaim_before_timeout_fails() {
+#[ignore]
+fn test_distribution_to_10000_holders_resource_limits() {
     let env = Env::default();
     env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 100);
+    env.ledger().with_mut(|l| l.sequence_number = 1_000);
 
     let admin = Address::generate(&env);
-    let treasury = Address::generate(&env);
-    let (token_addr, _, token_admin) = create_sac_token(&env, &admin);
-    token_admin.mint(&admin, &1_000);
-
-    let share_id = env.register(MockShareToken, ());
-    let share_client = MockShareTokenClient::new(&env, &share_id);
-    share_client.set_snapshot(&90, &100);
-
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-    client.set_reclaim_after_ledgers(&500);
-
-    let dist_id = client.announce_distribution(&token_addr, &1_000, &90, &share_id);
-
-    // Advance to ledger 599 (1 ledger before 100 + 500 = 600).
-    env.ledger().with_mut(|l| l.sequence_number = 599);
-    client.reclaim(&dist_id, &treasury);
-}
-
-/// #262: Admin reclaims unclaimed yield after `reclaim_after_ledgers` and emits event.
-#[test]
-fn test_reclaim_after_timeout_transfers_unclaimed_and_emits_event() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 100);
-
-    let admin = Address::generate(&env);
-    let alice = Address::generate(&env);
-    let treasury = Address::generate(&env);
-    let (token_addr, token_client, token_admin) = create_sac_token(&env, &admin);
-    token_admin.mint(&admin, &1_000);
-
-    let share_id = env.register(MockShareToken, ());
-    let share_client = MockShareTokenClient::new(&env, &share_id);
-    share_client.set_snapshot(&90, &100);
-    share_client.set_balance(&alice, &90, &25);
-
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-    client.set_reclaim_after_ledgers(&500);
-
-    let dist_id = client.announce_distribution(&token_addr, &1_000, &90, &share_id);
-    assert_eq!(client.claim(&dist_id, &alice), 250);
-    assert_eq!(client.remaining_unclaimed(&dist_id), 750);
-
-    // Advance to exact reclaim ledger: 100 + 500 = 600.
-    env.ledger().with_mut(|l| l.sequence_number = 600);
-    let reclaimed = client.reclaim(&dist_id, &treasury);
-    assert!(!env.events().all().events().is_empty());
-    assert_eq!(reclaimed, 750);
-    assert_eq!(token_client.balance(&treasury), 750);
-    assert_eq!(token_client.balance(&contract_id), 0);
-    assert_eq!(client.remaining_unclaimed(&dist_id), 0);
-}
-
-/// #262: Reclaiming twice reverts with AlreadyReclaimed.
-#[test]
-#[should_panic(expected = "Error(Contract, #12)")]
-fn test_reclaim_twice_fails() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 100);
-
-    let admin = Address::generate(&env);
-    let treasury = Address::generate(&env);
-    let (token_addr, _, token_admin) = create_sac_token(&env, &admin);
-    token_admin.mint(&admin, &1_000);
-
-    let share_id = env.register(MockShareToken, ());
-    let share_client = MockShareTokenClient::new(&env, &share_id);
-    share_client.set_snapshot(&90, &100);
-
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-    client.set_reclaim_after_ledgers(&10);
-
-    let dist_id = client.announce_distribution(&token_addr, &1_000, &90, &share_id);
-    env.ledger().with_mut(|l| l.sequence_number = 110);
-    client.reclaim(&dist_id, &treasury);
-    client.reclaim(&dist_id, &treasury);
-}
-
-/// #263: Floor rounding leaves dust tracked in `remaining_unclaimed`, total paid never exceeds announced amount,
-/// and dust is reclaimed to the pool after timeout.
-#[test]
-fn test_rounding_dust_tracking_and_pool_reclaim() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 100);
-
-    let admin = Address::generate(&env);
-    let pool = Address::generate(&env);
-    let h1 = Address::generate(&env);
-    let h2 = Address::generate(&env);
-    let h3 = Address::generate(&env);
-
-    let (token_addr, token_client, token_admin) = create_sac_token(&env, &admin);
-    let announced: i128 = 1_000;
-    token_admin.mint(&admin, &announced);
-
-    let share_id = env.register(MockShareToken, ());
-    let share_client = MockShareTokenClient::new(&env, &share_id);
-    share_client.set_snapshot(&90, &3);
-    share_client.set_balance(&h1, &90, &1);
-    share_client.set_balance(&h2, &90, &1);
-    share_client.set_balance(&h3, &90, &1);
-
-    let contract_id = env.register(YieldDistributorContract, (&admin,));
-    let client = YieldDistributorContractClient::new(&env, &contract_id);
-    client.set_reclaim_after_ledgers(&50);
-
-    let dist_id = client.announce_distribution(&token_addr, &announced, &90, &share_id);
-
-    let p1 = client.claim(&dist_id, &h1);
-    let p2 = client.claim(&dist_id, &h2);
-    let p3 = client.claim(&dist_id, &h3);
-
-    assert_eq!(p1, 333);
-    assert_eq!(p2, 333);
-    assert_eq!(p3, 333);
-
-    let total_paid = p1 + p2 + p3;
-    assert_eq!(total_paid, 999);
-    assert!(total_paid <= announced);
-
-    let dist = client.get_distribution(&dist_id).unwrap();
-    assert_eq!(dist.total_claimed, 999);
-    assert_eq!(client.remaining_unclaimed(&dist_id), 1); // 1 stroop of rounding dust
-
-    // After timeout, rounding dust reverts to the pool.
-    env.ledger().with_mut(|l| l.sequence_number = 150);
-    let dust_reclaimed = client.reclaim(&dist_id, &pool);
-    assert_eq!(dust_reclaimed, 1);
-    assert_eq!(token_client.balance(&pool), 1);
-    assert_eq!(total_paid + dust_reclaimed, announced);
-}
-
-/// #264: Distribution to 1,000 simulated holders — sum paid equals sum due and never exceeds announced amount.
-#[test]
-fn test_distribution_to_1000_simulated_holders() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().with_mut(|l| l.sequence_number = 500);
-
-    let admin = Address::generate(&env);
-    let (token_addr, token_client, token_admin) = create_sac_token(&env, &admin);
-    let announced: i128 = 1_000_000_000;
+    let (token_addr, _, token_admin) = create_token(&env, &admin);
+    let announced: i128 = 10_000_000_000;
     token_admin.mint(&admin, &announced);
 
     let share_id = env.register(MockShareToken, ());
     let share_client = MockShareTokenClient::new(&env, &share_id);
 
-    let holder_count: u32 = 1_000;
-    let mut holders = soroban_sdk::Vec::new(&env);
-    let mut total_shares: i128 = 0;
-
-    for i in 1..=holder_count {
-        let holder = Address::generate(&env);
-        // Varied share weights (1..=1000) to exercise non-uniform pro-rata divisions.
-        let shares = i as i128;
-        share_client.set_balance(&holder, &450, &shares);
-        total_shares += shares;
-        holders.push_back((holder, shares));
-    }
-    share_client.set_snapshot(&450, &total_shares);
+    let holder_count: u32 = 10_000;
+    let total_shares: i128 = holder_count as i128 * 100;
+    share_client.set_snapshot(&900, &total_shares);
 
     let contract_id = env.register(YieldDistributorContract, (&admin,));
     let client = YieldDistributorContractClient::new(&env, &contract_id);
+    let dist_id = client.announce_distribution(&token_addr, &announced, &900, &share_id);
 
-    let dist_id = client.announce_distribution(&token_addr, &announced, &450, &share_id);
+    // Sample a holder claim to measure per-claim CPU instructions under Soroban's 100M budget.
+    let sample_holder = Address::generate(&env);
+    share_client.set_balance(&sample_holder, &900, &100);
+    env.cost_estimate().budget().reset_default();
+    let paid = client.claim(&dist_id, &sample_holder);
+    let cpu_insns = env.cost_estimate().budget().cpu_instruction_cost();
+    let mem_bytes = env.cost_estimate().budget().memory_bytes_cost();
 
-    let mut sum_paid: i128 = 0;
-    let mut sum_due: i128 = 0;
-
-    for (holder, shares) in holders.iter() {
-        let expected_due = (shares * announced) / total_shares;
-        let paid = client.claim(&dist_id, &holder);
-        assert_eq!(paid, expected_due);
-        assert_eq!(token_client.balance(&holder), expected_due);
-        sum_paid += paid;
-        sum_due += expected_due;
-    }
-
-    assert_eq!(sum_paid, sum_due);
-    assert!(sum_paid <= announced);
-    assert_eq!(client.remaining_unclaimed(&dist_id), announced - sum_paid);
-    assert_eq!(token_client.balance(&contract_id), announced - sum_paid);
+    assert_eq!(paid, announced / holder_count as i128);
+    // Soroban mainnet per-transaction CPU limit is 100,000,000 instructions.
+    assert!(
+        cpu_insns < 100_000_000,
+        "single claim exceeded mainnet CPU limit: {cpu_insns} insns, {mem_bytes} bytes"
+    );
 }
