@@ -13,7 +13,10 @@ import type { StellarForgeConfig, TxResult } from "./types.js";
 
 // ─── Yield Distributor Types ───────────────────────────────────────────────────
 
-/** Metadata for a single announced yield distribution. */
+/**
+ * Metadata for a single announced yield distribution. Matches the six fields
+ * `announce_distribution` actually sets in `contracts/yield-distributor/src/lib.rs`.
+ */
 export interface YieldDistribution {
   /** 1-based distribution identifier. */
   id: number;
@@ -51,12 +54,14 @@ export interface ClaimDistributionParams {
   claimant: string;
 }
 
-/** Parameters for claiming multiple yield distributions in one transaction. */
-export interface ClaimManyDistributionsParams {
-  /** Bounded list of distribution identifiers. */
-  ids: number[];
-  /** Holder address claiming their pro-rata payouts. */
-  claimant: string;
+/** Outcome of a submitted `announce_distribution`, carrying the id the contract assigned. */
+export interface AnnounceDistributionResult extends TxResult {
+  distributionId: number;
+}
+
+/** Outcome of a submitted `claim`, carrying the payout amount the contract transferred. */
+export interface ClaimResult extends TxResult {
+  payout: bigint;
 }
 
 // ─── Yield Distributor Errors ──────────────────────────────────────────────────
@@ -114,26 +119,16 @@ export interface DistributionClaimedEvent {
   amount: bigint;
 }
 
-/** Emitted when the administrator is rotated (`adm_xfer`). */
-export interface YieldAdminTransferredEvent {
-  type: "AdminTransferred";
-  oldAdmin: string;
-  newAdmin: string;
-}
-
 /** Union of all typed events emitted by `YieldDistributorContract`. */
-export type YieldDistributorEvent =
-  | DistributionAnnouncedEvent
-  | DistributionClaimedEvent
-  | YieldAdminTransferredEvent;
+export type YieldDistributorEvent = DistributionAnnouncedEvent | DistributionClaimedEvent;
 
 // ─── YieldDistributorClient ────────────────────────────────────────────────────
 
 /**
  * TypeScript SDK client for the StellarForge `yield-distributor` Soroban contract.
  *
- * Wraps read views, admin controls, and write-path helpers (simulation, submission,
- * and sponsored transactions) for announcing and claiming yield distributions.
+ * Wraps read views and write-path helpers (simulation, submission, and
+ * sponsored transactions) for announcing and claiming yield distributions.
  */
 export class YieldDistributorClient extends ContractClient {
   /**
@@ -170,18 +165,18 @@ export class YieldDistributorClient extends ContractClient {
     const val = await this.simulateReadOnly("get_distribution", [
       nativeToScVal(id, { type: "u32" }),
     ]);
-    const raw = scValToNative(val) as Record<string, unknown> | null | undefined;
-    if (!raw) {
+    const raw = scValToNative(val) as Record<string, unknown> | null;
+    if (raw === null) {
       return null;
     }
     return {
-      id: Number(raw.id),
-      token: String(raw.token),
-      totalAmount: BigInt(raw.total_amount as bigint | number | string),
-      snapshotLedger: Number(raw.snapshot_ledger),
-      shareToken: String(raw.share_token),
+      id: Number(raw["id"]),
+      token: String(raw["token"]),
+      totalAmount: BigInt(raw["total_amount"] as bigint | number | string),
+      snapshotLedger: Number(raw["snapshot_ledger"]),
+      shareToken: String(raw["share_token"]),
       totalSharesAtSnapshot: BigInt(
-        raw.total_shares_at_snapshot as bigint | number | string,
+        raw["total_shares_at_snapshot"] as bigint | number | string,
       ),
     };
   }
@@ -197,29 +192,23 @@ export class YieldDistributorClient extends ContractClient {
 
   // ─── Admin Write Helpers ─────────────────────────────────────────────────────
 
-  /** Builds a simulated transaction to pause or unpause the contract. */
+  /** Builds a simulated transaction to pause or unpause the contract. `admin` sources and signs it. */
   async buildSetPausedTx(admin: string, paused: boolean): Promise<Transaction> {
     return this.buildWriteTx(admin, "set_paused", [
       nativeToScVal(paused, { type: "bool" }),
     ]);
   }
 
-  /** Builds a simulated transaction to rotate the contract administrator. */
-  async buildTransferAdminTx(
-    admin: string,
-    newAdmin: string,
-  ): Promise<Transaction> {
-    return this.buildWriteTx(admin, "transfer_admin", [
-      new Address(newAdmin).toScVal(),
-    ]);
+  /** Pauses or unpauses announcements and claims. Admin-only. */
+  async setPaused(admin: string, paused: boolean): Promise<TxResult> {
+    return this.submit(await this.buildSetPausedTx(admin, paused), admin);
   }
 
   // ─── Announce & Claim Write Helpers (#272) ───────────────────────────────────
 
   /**
    * Builds and simulates a transaction invoking `announce_distribution`.
-   *
-   * @param params - Distribution parameters including admin, token, amount, snapshotLedger, and shareToken.
+   * `params.admin` sources and signs it, since the contract requires its authorization.
    */
   async buildAnnounceDistributionTx(
     params: AnnounceDistributionParams,
@@ -232,33 +221,27 @@ export class YieldDistributorClient extends ContractClient {
   }
 
   /**
-   * Submits a signed `announce_distribution` transaction and returns the new distribution ID.
+   * Announces a distribution and returns the id the contract assigned.
    *
-   * @param params - Distribution parameters.
-   * @param secretKey - Admin secret key for signing.
+   * The id comes from the transaction's own return value, the same reason
+   * `GovernanceClient.propose` reads its id this way: reading
+   * `distributionCount` afterwards would race with a concurrent announcement.
    */
   async announceDistribution(
     params: AnnounceDistributionParams,
-    secretKey: string,
-  ): Promise<TxResult<number>> {
-    const outcome = await this.signAndSubmit(
-      secretKey,
-      "announce_distribution",
-      this.encodeAnnounceArgs(params),
-    );
-    const id = outcome.returnValue ? Number(scValToNative(outcome.returnValue)) : 0;
-    return {
-      hash: outcome.hash,
-      ledger: outcome.ledger,
-      result: id,
-    };
+  ): Promise<AnnounceDistributionResult> {
+    const tx = await this.buildAnnounceDistributionTx(params);
+    const { hash, ledger, returnValue } = await this.signAndSubmit(tx, params.admin);
+
+    if (!returnValue) {
+      throw new Error(`Transaction ${hash} succeeded but returned no distribution id`);
+    }
+
+    return { hash, ledger, distributionId: Number(scValToNative(returnValue)) };
   }
 
   /**
    * Builds a fee-sponsored `announce_distribution` transaction where `sponsor` pays fees.
-   *
-   * @param params - Distribution parameters.
-   * @param sponsor - Fee-sponsoring account public key.
    */
   async buildSponsoredAnnounceDistributionTx(
     params: AnnounceDistributionParams,
@@ -273,8 +256,7 @@ export class YieldDistributorClient extends ContractClient {
 
   /**
    * Builds and simulates a transaction invoking `claim` for a single distribution.
-   *
-   * @param params - Claim parameters (`id` and `claimant`).
+   * `params.claimant` sources and signs it, since the contract requires its authorization.
    */
   async buildClaimTx(params: ClaimDistributionParams): Promise<Transaction> {
     return this.buildWriteTx(
@@ -284,36 +266,20 @@ export class YieldDistributorClient extends ContractClient {
     );
   }
 
-  /**
-   * Submits a signed `claim` transaction and returns the claimed payout amount.
-   *
-   * @param params - Claim parameters (`id` and `claimant`).
-   * @param secretKey - Claimant secret key for signing.
-   */
-  async claim(
-    params: ClaimDistributionParams,
-    secretKey: string,
-  ): Promise<TxResult<bigint>> {
-    const outcome = await this.signAndSubmit(
-      secretKey,
-      "claim",
-      this.encodeClaimArgs(params),
-    );
-    const payout = outcome.returnValue
-      ? BigInt(scValToNative(outcome.returnValue) as bigint | number | string)
-      : 0n;
-    return {
-      hash: outcome.hash,
-      ledger: outcome.ledger,
-      result: payout,
-    };
+  /** Claims `params.claimant`'s pro-rata payout and returns the amount transferred. */
+  async claim(params: ClaimDistributionParams): Promise<ClaimResult> {
+    const tx = await this.buildClaimTx(params);
+    const { hash, ledger, returnValue } = await this.signAndSubmit(tx, params.claimant);
+
+    if (!returnValue) {
+      throw new Error(`Transaction ${hash} succeeded but returned no payout amount`);
+    }
+
+    return { hash, ledger, payout: BigInt(scValToNative(returnValue) as bigint | number | string) };
   }
 
   /**
    * Builds a fee-sponsored `claim` transaction where `sponsor` pays network fees.
-   *
-   * @param params - Claim parameters (`id` and `claimant`).
-   * @param sponsor - Fee-sponsoring account public key.
    */
   async buildSponsoredClaimTx(
     params: ClaimDistributionParams,
@@ -323,63 +289,6 @@ export class YieldDistributorClient extends ContractClient {
       sponsor,
       "claim",
       this.encodeClaimArgs(params),
-    );
-  }
-
-  /**
-   * Builds and simulates a transaction invoking `claim_many` across multiple distributions.
-   *
-   * @param params - Batch claim parameters (`ids` and `claimant`).
-   */
-  async buildClaimManyTx(
-    params: ClaimManyDistributionsParams,
-  ): Promise<Transaction> {
-    return this.buildWriteTx(
-      params.claimant,
-      "claim_many",
-      this.encodeClaimManyArgs(params),
-    );
-  }
-
-  /**
-   * Submits a signed `claim_many` transaction and returns per-distribution payout amounts.
-   *
-   * @param params - Batch claim parameters (`ids` and `claimant`).
-   * @param secretKey - Claimant secret key for signing.
-   */
-  async claimMany(
-    params: ClaimManyDistributionsParams,
-    secretKey: string,
-  ): Promise<TxResult<bigint[]>> {
-    const outcome = await this.signAndSubmit(
-      secretKey,
-      "claim_many",
-      this.encodeClaimManyArgs(params),
-    );
-    const raw = outcome.returnValue
-      ? (scValToNative(outcome.returnValue) as Array<bigint | number | string>)
-      : [];
-    return {
-      hash: outcome.hash,
-      ledger: outcome.ledger,
-      result: raw.map((v) => BigInt(v)),
-    };
-  }
-
-  /**
-   * Builds a fee-sponsored `claim_many` transaction where `sponsor` pays network fees.
-   *
-   * @param params - Batch claim parameters (`ids` and `claimant`).
-   * @param sponsor - Fee-sponsoring account public key.
-   */
-  async buildSponsoredClaimManyTx(
-    params: ClaimManyDistributionsParams,
-    sponsor: string,
-  ): Promise<SponsoredTransaction> {
-    return this.buildSponsoredWriteTx(
-      sponsor,
-      "claim_many",
-      this.encodeClaimManyArgs(params),
     );
   }
 
@@ -399,12 +308,5 @@ export class YieldDistributorClient extends ContractClient {
       nativeToScVal(params.id, { type: "u32" }),
       new Address(params.claimant).toScVal(),
     ];
-  }
-
-  private encodeClaimManyArgs(params: ClaimManyDistributionsParams): xdr.ScVal[] {
-    const vec = xdr.ScVal.scvVec(
-      params.ids.map((id) => nativeToScVal(id, { type: "u32" })),
-    );
-    return [vec, new Address(params.claimant).toScVal()];
   }
 }
