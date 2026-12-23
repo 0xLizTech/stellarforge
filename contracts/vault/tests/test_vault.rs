@@ -442,14 +442,23 @@ fn test_fee_accounting_and_management_accrual() {
     let recipient = Address::generate(&h.env);
     h.client
         .set_fees(&500, &500, &100, &Some(recipient.clone()));
+    // Fees charged by deposit/redeem are whatever apply_fees last applied —
+    // still zero immediately after set_fees, which only proposes (#341).
+    h.env.ledger().set_timestamp(1);
+    assert_eq!(h.client.deposit(&alice, &100), 100);
+    assert_eq!(h.client.underlying_held(), 100);
+    h.client.redeem(&alice, &100);
 
-    h.env.ledger().set_timestamp(1_000);
+    h.env.ledger().set_timestamp(48 * 60 * 60 + 1);
+    h.client.apply_fees();
+
+    h.env.ledger().set_timestamp(48 * 60 * 60 + 1_000);
     // 5% deposit fee: 100 received, 5 sent to recipient, 95 held and shares issued.
     assert_eq!(h.client.deposit(&alice, &100), 190);
     assert_eq!(h.client.underlying_held(), 95);
     assert_eq!(h.client.balance(&alice), 190);
 
-    h.env.ledger().set_timestamp(1_000 + 31_536_000);
+    h.env.ledger().set_timestamp(48 * 60 * 60 + 1_000 + 31_536_000);
     // 1% annual management fee on 190 shares, rounded down to 1 share.
     // Redeem 100 shares (50 underlying): a 5% fee sends 2 to the recipient.
     assert_eq!(h.client.redeem(&alice, &100), 48);
@@ -474,6 +483,79 @@ fn test_fee_configuration_enforces_rate_limit_and_recipient() {
             .try_set_fees(&1, &0, &0, &Some(h.contract_id.clone())),
         Err(Ok(VaultError::InvalidFeeRecipient.into()))
     );
+}
+
+/// Issue #341: a fee change is never live immediately — only a timelocked
+/// proposal followed by a separate, later `apply_fees` call can make one
+/// take effect. This is deliberately not the old `set_fees`-applies-
+/// immediately behavior `test_fee_accounting_and_management_accrual` used to
+/// exercise before this issue.
+#[test]
+fn test_fee_change_requires_a_timelock() {
+    let h = default_setup();
+    let recipient = Address::generate(&h.env);
+
+    // Nothing proposed yet: applying or cancelling both fail.
+    assert_eq!(
+        h.client.try_apply_fees(),
+        Err(Ok(VaultError::NoPendingFeeChange.into()))
+    );
+    assert_eq!(
+        h.client.try_cancel_fee_change(),
+        Err(Ok(VaultError::NoPendingFeeChange.into()))
+    );
+
+    h.env.ledger().set_timestamp(10_000);
+    h.client
+        .set_fees(&500, &500, &100, &Some(recipient.clone()));
+    assert_eq!(h.client.fee_config().deposit_bps, 0, "not live yet");
+    let pending = h.client.pending_fee_change().unwrap();
+    assert_eq!(pending.deposit_bps, 500);
+    assert_eq!(pending.ready_at, 10_000 + 48 * 60 * 60);
+
+    // Too early: applying fails, the immediate change this issue closes.
+    h.env.ledger().set_timestamp(10_000 + 48 * 60 * 60 - 1);
+    assert_eq!(
+        h.client.try_apply_fees(),
+        Err(Ok(VaultError::FeeChangeNotReady.into()))
+    );
+    assert_eq!(h.client.fee_config().deposit_bps, 0);
+
+    // Exactly at the deadline: applying succeeds, and a second apply with
+    // nothing pending fails.
+    h.env.ledger().set_timestamp(10_000 + 48 * 60 * 60);
+    h.client.apply_fees();
+    assert_eq!(h.client.fee_config().deposit_bps, 500);
+    assert!(h.client.pending_fee_change().is_none());
+    assert_eq!(
+        h.client.try_apply_fees(),
+        Err(Ok(VaultError::NoPendingFeeChange.into()))
+    );
+}
+
+/// A later `set_fees` call replaces an earlier, still-pending proposal
+/// outright rather than queueing both, and `cancel_fee_change` withdraws one
+/// before it ever takes effect.
+#[test]
+fn test_fee_change_proposal_replace_and_cancel() {
+    let h = default_setup();
+    let recipient = Address::generate(&h.env);
+
+    h.env.ledger().set_timestamp(0);
+    h.client
+        .set_fees(&100, &0, &0, &Some(recipient.clone()));
+    h.client
+        .set_fees(&200, &0, &0, &Some(recipient.clone()));
+    assert_eq!(h.client.pending_fee_change().unwrap().deposit_bps, 200);
+
+    h.client.cancel_fee_change();
+    assert!(h.client.pending_fee_change().is_none());
+    h.env.ledger().set_timestamp(48 * 60 * 60);
+    assert_eq!(
+        h.client.try_apply_fees(),
+        Err(Ok(VaultError::NoPendingFeeChange.into()))
+    );
+    assert_eq!(h.client.fee_config().deposit_bps, 0, "cancelled proposal never applied");
 }
 
 // ─── 3. Amount, Balance & Allowance Validations ───────────────────────────────

@@ -16,6 +16,8 @@ sdk/.turbo/
 .env
 .env.*
 !.env.example
+apps/dashboard/.next/
+apps/dashboard/next-env.d.ts
 
 # ─── Stellar / Soroban ────────────────────────────────────────────────────────
 *.wasm

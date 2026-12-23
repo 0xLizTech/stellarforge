@@ -54,7 +54,14 @@ const ORACLES_KEY: Symbol = symbol_short!("ORACLES");
 const FEES_KEY: Symbol = symbol_short!("FEES");
 const LAST_FEE_TIME_KEY: Symbol = symbol_short!("FEE_TIME");
 const FEE_REMAINDER_KEY: Symbol = symbol_short!("FEE_REM");
+const PENDING_FEES_KEY: Symbol = symbol_short!("PFEES");
 const MAX_FEE_BPS: u32 = 500;
+/// Minimum notice before a proposed fee change can take effect (issue #341).
+/// 48 hours, matching the timelock PRD §13.3 specifies for passed governance
+/// proposals generally — this is the same "users should see it coming"
+/// guarantee, applied to the one state change in this contract that moves
+/// value out of a holder's deposit/redemption without their say.
+const FEE_CHANGE_DELAY_SECS: u64 = 48 * 60 * 60;
 const SECONDS_PER_YEAR: u64 = 31_536_000;
 
 /// Fee rates and the shared recipient configured for a vault.
@@ -65,6 +72,18 @@ pub struct FeeConfig {
     pub redemption_bps: u32,
     pub management_bps: u32,
     pub recipient: Option<Address>,
+}
+
+/// A fee change proposed by `set_fees`, not yet live. `ready_at` is the
+/// ledger timestamp at or after which `apply_fees` may apply it (issue #341).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingFeeChange {
+    pub deposit_bps: u32,
+    pub redemption_bps: u32,
+    pub management_bps: u32,
+    pub recipient: Option<Address>,
+    pub ready_at: u64,
 }
 
 /// Upper bound on `VaultConfig::lockup_secs`: 10 years (315,360,000 seconds).
@@ -773,8 +792,24 @@ impl VaultContract {
             })
     }
 
-    /// Set vault fees in basis points (maximum 500 each) and their recipient.
-    /// Management fees accrue linearly by elapsed seconds and are minted as shares.
+    /// Returns the fee change proposed by `set_fees` and not yet applied or
+    /// cancelled, if any.
+    pub fn pending_fee_change(env: Env) -> Option<PendingFeeChange> {
+        env.storage().instance().get(&PENDING_FEES_KEY)
+    }
+
+    /// Proposes new vault fees in basis points (maximum 500 each) and their
+    /// recipient. Validates and stores the proposal; does not change the
+    /// fees `deposit`/`redeem` actually charge, which remain whatever
+    /// `apply_fees` last applied. Call `apply_fees` no sooner than
+    /// `FEE_CHANGE_DELAY_SECS` after this to put it into effect (issue #341:
+    /// an immediate change, with no notice, is no longer possible — there is
+    /// no entry point left that both validates and applies in one call).
+    ///
+    /// A second call before the first is applied replaces the pending
+    /// proposal outright, restarting the delay against the new values rather
+    /// than keeping whichever proposal is older — the same "latest wins"
+    /// rule `propose_admin` already uses for a pending admin transfer.
     pub fn set_fees(
         env: Env,
         deposit_bps: u32,
@@ -793,25 +828,82 @@ impl VaultContract {
         if recipient.as_ref() == Some(&env.current_contract_address()) {
             panic_with_error!(&env, VaultError::InvalidFeeRecipient);
         }
-        Self::accrue_management_fee(&env);
+
+        let ready_at = env.ledger().timestamp() + FEE_CHANGE_DELAY_SECS;
         env.storage().instance().set(
-            &FEES_KEY,
-            &FeeConfig {
+            &PENDING_FEES_KEY,
+            &PendingFeeChange {
                 deposit_bps,
                 redemption_bps,
                 management_bps,
                 recipient: recipient.clone(),
+                ready_at,
+            },
+        );
+        extend_instance(&env);
+        events::FeeChangeProposed {
+            deposit_bps,
+            redemption_bps,
+            management_bps,
+            recipient,
+            ready_at,
+        }
+        .publish(&env);
+    }
+
+    /// Applies the pending fee change proposed by `set_fees`, once its
+    /// timelock has elapsed. Fails with `FeeChangeNotReady` if called too
+    /// early, and `NoPendingFeeChange` if nothing is proposed — including
+    /// right after a previous `apply_fees` or `cancel_fee_change` already
+    /// cleared it, so a proposal can only ever take effect once.
+    pub fn apply_fees(env: Env) {
+        Self::require_admin(&env);
+        let pending: PendingFeeChange = match env.storage().instance().get(&PENDING_FEES_KEY) {
+            Some(p) => p,
+            None => panic_with_error!(&env, VaultError::NoPendingFeeChange),
+        };
+        if env.ledger().timestamp() < pending.ready_at {
+            panic_with_error!(&env, VaultError::FeeChangeNotReady);
+        }
+
+        Self::accrue_management_fee(&env);
+        env.storage().instance().set(
+            &FEES_KEY,
+            &FeeConfig {
+                deposit_bps: pending.deposit_bps,
+                redemption_bps: pending.redemption_bps,
+                management_bps: pending.management_bps,
+                recipient: pending.recipient.clone(),
             },
         );
         env.storage()
             .instance()
             .set(&LAST_FEE_TIME_KEY, &env.ledger().timestamp());
+        env.storage().instance().remove(&PENDING_FEES_KEY);
         extend_instance(&env);
         events::FeesConfigured {
-            deposit_bps,
-            redemption_bps,
-            management_bps,
-            recipient,
+            deposit_bps: pending.deposit_bps,
+            redemption_bps: pending.redemption_bps,
+            management_bps: pending.management_bps,
+            recipient: pending.recipient,
+        }
+        .publish(&env);
+    }
+
+    /// Withdraws a fee change proposed by `set_fees` before it takes effect.
+    /// Fails with `NoPendingFeeChange` if nothing is proposed.
+    pub fn cancel_fee_change(env: Env) {
+        Self::require_admin(&env);
+        let pending: PendingFeeChange = match env.storage().instance().get(&PENDING_FEES_KEY) {
+            Some(p) => p,
+            None => panic_with_error!(&env, VaultError::NoPendingFeeChange),
+        };
+        env.storage().instance().remove(&PENDING_FEES_KEY);
+        extend_instance(&env);
+        events::FeeChangeCancelled {
+            deposit_bps: pending.deposit_bps,
+            redemption_bps: pending.redemption_bps,
+            management_bps: pending.management_bps,
         }
         .publish(&env);
     }
