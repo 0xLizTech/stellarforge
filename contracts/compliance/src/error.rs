@@ -40,4 +40,10 @@ pub enum ComplianceError {
     /// deployed with the old value, so ADR-003's discriminant freeze (which
     /// protects a *deployed* contract's clients) does not apply yet.
     NoPendingAdminTransfer = 8,
+    /// A ZK entry point needed the verifier and `set_zk_verifier` has not
+    /// been called.
+    ZkVerifierNotSet = 9,
+    /// A verified proof carried a level above `MAX_LEVEL`. The verifier does
+    /// not know the scale, so this contract enforces it, as `set_kyc` does.
+    InvalidZkLevel = 10,
 }

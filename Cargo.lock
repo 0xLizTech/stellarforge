@@ -312,6 +312,7 @@ version = "0.1.0"
 dependencies = [
  "soroban-sdk",
  "stellarforge-common",
+ "zk-verifier",
 ]
 
 [[package]]
@@ -1439,6 +1440,7 @@ dependencies = [
  "compliance",
  "soroban-sdk",
  "stellarforge-common",
+ "zk-verifier",
 ]
 
 [[package]]
@@ -2285,6 +2287,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "zk-verifier"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+ "stellarforge-common",
 ]
 
 [[package]]

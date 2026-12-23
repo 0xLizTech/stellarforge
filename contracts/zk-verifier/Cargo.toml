@@ -1,0 +1,21 @@
+[package]
+name = "zk-verifier"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Exposes `zk_verifier::testutils`, the self-consistent verifying key and proof
+# builder the test suites of this crate and of `compliance` share. It is never
+# part of a release build.
+testutils = ["soroban-sdk/testutils"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+stellarforge-common = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

@@ -22,3 +22,6 @@ soroban-sdk = { workspace = true, features = ["testutils"] }
 # Registered in the integration tests to screen transfers against a real
 # compliance engine rather than a hand-rolled stub.
 compliance = { path = "../compliance" }
+# Proof-backed compliance end to end: a holder verified by a ZK proof, not a KYC
+# record, can transfer.
+zk-verifier = { path = "../zk-verifier", features = ["testutils"] }
