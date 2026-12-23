@@ -21,6 +21,7 @@ import { StrKey } from "@stellar/stellar-sdk";
 
 import { RwaAssetClient, ComplianceClient } from "../src/client.js";
 import { OracleAdapterClient } from "../src/oracle.js";
+import { LiquidityPoolClient } from "../src/liquidityPool.js";
 import { TESTNET_CONFIG } from "../src/types.js";
 import { isValidContractId, isValidStellarAddress } from "../src/utils.js";
 import type { StellarForgeConfig } from "../src/types.js";
@@ -30,10 +31,13 @@ import type { StellarForgeConfig } from "../src/types.js";
 const RWA_ASSET_ID = process.env["SMOKE_RWA_ASSET_ID"];
 const COMPLIANCE_ID = process.env["SMOKE_COMPLIANCE_ID"];
 const ORACLE_ID = process.env["SMOKE_ORACLE_ID"];
+/** A real, funded classic liquidity pool's hex PoolID, e.g. the public native/USDC pool. */
+const LIQUIDITY_POOL_ID = process.env["SMOKE_LIQUIDITY_POOL_ID"];
 
 const RPC_URL = process.env["SOROBAN_RPC_URL"] ?? TESTNET_CONFIG.rpcUrl;
 const NETWORK_PASSPHRASE =
   process.env["STELLAR_NETWORK_PASSPHRASE"] ?? TESTNET_CONFIG.networkPassphrase;
+const HORIZON_URL = process.env["STELLAR_HORIZON_URL"] ?? TESTNET_CONFIG.horizonUrl;
 
 /**
  * Any valid address works: an account with no balance decodes as 0, which is
@@ -288,6 +292,46 @@ describe.runIf(ORACLE_ID)("live OracleAdapterClient", () => {
     async () => {
       const missing = new OracleAdapterClient(configFor({ oracleAdapter: UNDEPLOYED_ID }));
       await expect(missing.decimals()).rejects.toThrow(/Simulation error:/);
+    },
+    NETWORK_TIMEOUT,
+  );
+});
+
+// ─── Liquidity Pool (#321) ────────────────────────────────────────────────────
+
+describe.runIf(LIQUIDITY_POOL_ID)("live LiquidityPoolClient", () => {
+  let client: LiquidityPoolClient;
+
+  beforeAll(() => {
+    if (!HORIZON_URL) {
+      throw new Error("STELLAR_HORIZON_URL (or TESTNET_CONFIG.horizonUrl) is required");
+    }
+    client = new LiquidityPoolClient(HORIZON_URL);
+  });
+
+  it(
+    "returns reserves, shares and trustline count for a real pool",
+    async () => {
+      const pool = await client.getPool(LIQUIDITY_POOL_ID as string);
+
+      expect(pool.id).toBe(LIQUIDITY_POOL_ID);
+      expect(pool.reserves).toHaveLength(2);
+      for (const reserve of pool.reserves) {
+        expect(Number(reserve.amount)).toBeGreaterThanOrEqual(0);
+      }
+      expect(Number(pool.totalShares)).toBeGreaterThanOrEqual(0);
+      expect(Number(pool.totalTrustlines)).toBeGreaterThanOrEqual(0);
+      expect(pool.feeBps).toBeGreaterThan(0);
+    },
+    NETWORK_TIMEOUT,
+  );
+
+  it(
+    "rejects an unknown pool id with Horizon's not-found error",
+    async () => {
+      // A syntactically valid but never-created PoolID: 32 zero bytes hex-encoded.
+      const unknown = "00".repeat(32);
+      await expect(client.getPool(unknown)).rejects.toThrow();
     },
     NETWORK_TIMEOUT,
   );

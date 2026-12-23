@@ -59,10 +59,10 @@ pub enum GovernanceError {
     /// `propose` matches another currently-active proposal's title and
     /// description hash.
     DuplicateActiveProposal = 19,
-    /// `vote`'s declared weight does not match the voter's weight read from
-    /// the configured weight source at the proposal's creation ledger. The
-    /// vote is rejected outright rather than silently adjusted to the real
-    /// value, so a caller cannot inflate its tally by declaring more than it
-    /// actually held at the snapshot.
-    WeightMismatch = 20,
+    /// `set_proposal_action` was given an `args` payload longer than
+    /// `MAX_ACTION_ARGS_BYTES`.
+    ActionArgsTooLarge = 20,
+    /// `set_proposal_action` was called by neither the proposer nor the
+    /// admin.
+    NotAuthorizedToSetAction = 21,
 }

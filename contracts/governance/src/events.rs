@@ -8,7 +8,7 @@
 //! Proposal ids are topics so an indexer can follow a single proposal from
 //! creation through every vote to its outcome with one topic filter.
 
-use soroban_sdk::{contractevent, Address, Bytes, String};
+use soroban_sdk::{contractevent, Address, Bytes, String, Symbol};
 
 use crate::ProposalStatus;
 
@@ -145,24 +145,15 @@ pub struct PassThresholdSet {
     pub pass_threshold_bps: u32,
 }
 
-/// Published by `delegate` (#337). `weight` is the delegator's balance in the
-/// configured weight source at delegation time, which is exactly what
-/// `capped_weight` adds to `delegate`'s own cap from that moment on.
-#[contractevent(topics = ["delegate"], data_format = "map")]
+/// Published by `set_proposal_action` (#324). `args` is omitted: it is
+/// arbitrary XDR-encoded payload data, not something an indexer's topic
+/// filter benefits from, and is already readable via `get_proposal` for
+/// anyone who needs it.
+#[contractevent(topics = ["set_action"], data_format = "map")]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Delegated {
+pub struct ProposalActionSet {
     #[topic]
-    pub delegator: Address,
-    pub delegate: Address,
-    pub weight: i128,
-}
-
-/// Published by `undelegate` (#337).
-#[contractevent(topics = ["undelegate"], data_format = "map")]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Undelegated {
-    #[topic]
-    pub delegator: Address,
-    pub delegate: Address,
-    pub weight: i128,
+    pub proposal_id: u64,
+    pub target: Address,
+    pub function: Symbol,
 }
