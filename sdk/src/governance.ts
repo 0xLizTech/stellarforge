@@ -232,4 +232,91 @@ export class GovernanceClient extends ContractClient {
   async finalize(source: string, proposalId: bigint): Promise<TxResult> {
     return this.submit(await this.buildFinalizeTx(source, proposalId), source);
   }
+
+  // ── Execution (queue / execute / cancel) ────────────────────────────────
+
+  /**
+   * Starts a passed proposal's timelock. Callable by anyone, like `finalize`:
+   * queuing carries out what the vote already decided, it does not decide
+   * anything new, so `source` is simply whoever pays the fee.
+   *
+   * Fails on-chain if the proposal has not passed, has no action configured
+   * (see `set_proposal_action`), or is already queued.
+   */
+  async buildQueueProposalTx(source: string, proposalId: bigint): Promise<Transaction> {
+    return this.buildWriteTx(source, "queue_proposal", [
+      nativeToScVal(proposalId, { type: "u64" }),
+    ]);
+  }
+
+  /** Queues a passed proposal, starting its execution timelock. */
+  async queueProposal(source: string, proposalId: bigint): Promise<TxResult> {
+    return this.submit(await this.buildQueueProposalTx(source, proposalId), source);
+  }
+
+  /**
+   * Runs a queued proposal's configured action, once its timelock has
+   * elapsed. Callable by anyone, for the same reason as `queue_proposal`.
+   *
+   * Fails on-chain before the timelock elapses, if the proposal was never
+   * queued, or if its target/function is not on the admin allowlist
+   * (`allow_target`/`is_target_allowed`).
+   */
+  async buildExecuteProposalTx(source: string, proposalId: bigint): Promise<Transaction> {
+    return this.buildWriteTx(source, "execute_proposal", [
+      nativeToScVal(proposalId, { type: "u64" }),
+    ]);
+  }
+
+  /** Executes a queued proposal's action after its timelock has elapsed. */
+  async executeProposal(source: string, proposalId: bigint): Promise<TxResult> {
+    return this.submit(await this.buildExecuteProposalTx(source, proposalId), source);
+  }
+
+  /**
+   * Cancels a queued proposal within its timelock window. Only the address
+   * `guardian()` currently reports may call this, and `guardian` both
+   * sources and signs the transaction, since the contract requires its
+   * authorization.
+   *
+   * Fails on-chain if no guardian is configured, the caller is not it, the
+   * proposal is not queued, or its timelock window has already closed.
+   */
+  async buildCancelQueuedTx(guardian: string, proposalId: bigint): Promise<Transaction> {
+    return this.buildWriteTx(guardian, "cancel_queued", [
+      nativeToScVal(guardian, { type: "address" }),
+      nativeToScVal(proposalId, { type: "u64" }),
+    ]);
+  }
+
+  /** Cancels a queued proposal's execution, as the configured guardian. */
+  async cancelQueued(guardian: string, proposalId: bigint): Promise<TxResult> {
+    return this.submit(await this.buildCancelQueuedTx(guardian, proposalId), guardian);
+  }
+
+  /**
+   * The ledger sequence `execute_proposal` will accept `proposalId` at, or
+   * `null` if it is not currently queued.
+   */
+  async queuedAt(proposalId: bigint): Promise<number | null> {
+    const result = await this.simulateReadOnly("queued_at", [
+      nativeToScVal(proposalId, { type: "u64" }),
+    ]);
+    return scValToNative(result) as number | null;
+  }
+
+  /** The address configured to call `cancelQueued`, or `null` if none is set. */
+  async guardian(): Promise<string | null> {
+    const result = await this.simulateReadOnly("guardian", []);
+    return scValToNative(result) as string | null;
+  }
+
+  /** Whether `execute_proposal` is currently allowed to call `function` on `target`. */
+  async isTargetAllowed(target: string, functionName: string): Promise<boolean> {
+    const result = await this.simulateReadOnly("is_target_allowed", [
+      nativeToScVal(target, { type: "address" }),
+      nativeToScVal(functionName, { type: "symbol" }),
+    ]);
+    return scValToNative(result) as boolean;
+  }
 }
