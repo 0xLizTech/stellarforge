@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Diagnostic event decoder tool in `tools/event-decoder` (#564)
+- Discord/Slack webhook notifier for protocol events in `tools/webhook-notifier` (#568)
+
 <!--
 Entry template (include only applicable sections in each release):
 ### Added
