@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `sdk`: added direct and sponsored tranche deposit and redemption write helpers (#311).
+- `docs`: added tranche issuer and investor risk guidance (#313, #314).
+- `contracts/common`: added reusable minimum-output and deadline swap protection (#320).
+
+<!--
+Entry template (include only applicable sections in each release):
 ### Added
 - Diagnostic event decoder tool in `tools/event-decoder` (#564)
 - Discord/Slack webhook notifier for protocol events in `tools/webhook-notifier` (#568)
