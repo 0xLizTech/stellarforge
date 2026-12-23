@@ -1,19 +1,33 @@
 use soroban_sdk::contracterror;
 
-/// Failure modes of the `SFORGE` token.
+/// Failure modes of the `SFORGE` governance token.
 ///
-/// This crate is a scaffold (issue #332): only the constructor exists so far.
-/// Discriminants are part of the contract's public interface once real entry
-/// points land, so follow the same rule the rest of the workspace does (see
-/// `registry::error::RegistryError`): existing variants keep their values,
-/// new ones are appended, none are renumbered.
+/// Discriminants are part of the contract's public interface: clients match
+/// on the numeric code, so existing variants must keep their values and new
+/// ones must be appended.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
-pub enum SforgeTokenError {
-    /// Admin state was absent when an entry point needed it. Unreachable in
-    /// normal operation now that the constructor sets it during deployment;
-    /// kept as a defined failure rather than an `unwrap` so the cause is
-    /// legible if it ever does happen.
-    NotInitialized = 1,
+pub enum SforgeError {
+    /// Caller is not the configured admin.
+    NotAdmin = 1,
+    /// Caller is not a registered minter.
+    NotMinter = 2,
+    /// `transfer` was called. `SFORGE` is soulbound: balances only change
+    /// through `mint` (directly, or via `record_contribution`), never by
+    /// moving between holders.
+    NonTransferable = 3,
+    /// An amount was zero or negative where a positive amount is required.
+    InvalidAmount = 4,
+    /// An arithmetic operation overflowed.
+    Overflow = 5,
+    /// `record_contribution` was called before `set_earning_cap` configured
+    /// a period length and cap.
+    EarningNotConfigured = 6,
+    /// `record_contribution` would push this contributor's running total for
+    /// the current period above the configured cap.
+    EarningCapExceeded = 7,
+    /// `set_earning_cap` was given a zero or negative period length, or a
+    /// negative cap.
+    InvalidEarningConfig = 8,
 }

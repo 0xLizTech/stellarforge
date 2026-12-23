@@ -59,13 +59,10 @@ pub enum GovernanceError {
     /// `propose` matches another currently-active proposal's title and
     /// description hash.
     DuplicateActiveProposal = 19,
-    /// `delegate` was called with `delegate == delegator`.
-    CannotDelegateToSelf = 20,
-    /// `delegate` was called while a delegation to someone else is already
-    /// active; `undelegate` first.
-    AlreadyDelegated = 21,
-    /// `undelegate` was called with no active delegation to clear.
-    NoActiveDelegation = 22,
-    /// `vote` was called by an address currently delegating its weight away.
-    VoterHasDelegated = 23,
+    /// `vote`'s declared weight does not match the voter's weight read from
+    /// the configured weight source at the proposal's creation ledger. The
+    /// vote is rejected outright rather than silently adjusted to the real
+    /// value, so a caller cannot inflate its tally by declaring more than it
+    /// actually held at the snapshot.
+    WeightMismatch = 20,
 }
