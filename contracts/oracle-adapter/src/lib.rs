@@ -42,6 +42,7 @@
 mod error;
 mod events;
 mod math;
+pub mod wrappers;
 
 pub use error::OracleError;
 pub use events::{
