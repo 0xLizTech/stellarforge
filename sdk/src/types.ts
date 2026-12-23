@@ -56,8 +56,7 @@ export interface ContractAddresses {
   governance?: string;
   vault?: string;
   oracleAdapter?: string;
-  /** Deployed structured-finance tranche contract. */
-  tranche?: string;
+  yieldDistributor?: string;
 }
 
 export interface TelemetryData {

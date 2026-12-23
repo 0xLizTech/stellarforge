@@ -2,8 +2,8 @@
 
 //! Yield distribution contract for Stellar/Soroban RWA vaults.
 //!
-//! Supports optional KYC/compliance gating on claim, paginated distribution
-//! history views, and structured contract events for all state transitions.
+//! Includes admin rotation (`transfer_admin`), constructor authorization checks,
+//! and checked pro-rata distribution arithmetic (`compute_pro_rata_payout`).
 
 pub mod error;
 pub mod events;
@@ -14,29 +14,9 @@ mod test;
 use error::YieldError;
 pub use events::{ComplianceUpdated, DistributionAnnounced, DistributionClaimed, Paused};
 use soroban_sdk::{
-    contract, contractclient, contractimpl, contracttype, panic_with_error, token, Address, Env,
-    Vec,
+    contract, contractevent, contractimpl, contracttype, panic_with_error, Address, Env,
 };
-use stellarforge_common::{extend_instance, extend_persistent};
-
-/// Maximum number of distributions returned per `list_distributions` page.
-pub const MAX_PAGE_SIZE: u32 = 50;
-
-/// Snapshot interface implemented by share tokens (such as the StellarForge vault).
-#[contractclient(name = "ShareSnapshotClient")]
-pub trait ShareSnapshotInterface {
-    /// Returns `owner`'s share balance at `ledger`.
-    fn balance_at(env: Env, owner: Address, ledger: u32) -> i128;
-    /// Returns the total share supply at `ledger`.
-    fn total_supply_at(env: Env, ledger: u32) -> i128;
-}
-
-/// Compliance screening interface for optional KYC gating on claim.
-#[contractclient(name = "ComplianceClient")]
-pub trait ComplianceInterface {
-    /// Returns `true` if `account` is currently KYC-compliant and eligible to receive payouts.
-    fn is_compliant(env: Env, account: Address) -> bool;
-}
+use stellarforge_common::extend_instance;
 
 /// Metadata recorded for a single yield distribution.
 #[contracttype]
@@ -54,43 +34,13 @@ pub struct Distribution {
     pub total_shares_at_snapshot: i128,
 }
 
-/// Emitted when an admin announces a new yield distribution.
-#[contractevent(topics = ["dist_ann"], data_format = "map")]
+/// Emitted when the contract administrator is rotated via [`YieldDistributorContract::transfer_admin`].
+#[contractevent(topics = ["adm_xfer"], data_format = "single-value")]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DistributionAnnounced {
+pub struct AdminTransferred {
     #[topic]
-    pub id: u32,
-    #[topic]
-    pub token: Address,
-    pub share_token: Address,
-    pub total_amount: i128,
-    pub snapshot_ledger: u32,
-    pub reclaim_after_ledgers: u32,
-    pub total_shares_at_snapshot: i128,
-}
-
-/// Emitted when a holder claims their pro-rata share of a distribution.
-#[contractevent(topics = ["dist_clm"], data_format = "map")]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DistributionClaimed {
-    #[topic]
-    pub id: u32,
-    #[topic]
-    pub claimant: Address,
-    pub token: Address,
-    pub amount: i128,
-}
-
-/// Emitted when the admin reclaims unclaimed yield and rounding dust after the timeout.
-#[contractevent(topics = ["dist_rcl"], data_format = "map")]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UnclaimedReclaimed {
-    #[topic]
-    pub id: u32,
-    #[topic]
-    pub recipient: Address,
-    pub token: Address,
-    pub amount: i128,
+    pub old_admin: Address,
+    pub new_admin: Address,
 }
 
 #[contracttype]
@@ -104,12 +54,38 @@ enum DataKey {
     Claimed(u32, Address),
 }
 
+/// Computes a holder's pro-rata payout using checked multiplication and floor division.
+///
+/// Returns `0` when `holder_shares <= 0`. Fails with [`YieldError::InvalidAmount`] if
+/// `total_amount < 0`, [`YieldError::ZeroSharesAtSnapshot`] if `total_shares <= 0`, or
+/// [`YieldError::Overflow`] if `holder_shares * total_amount` overflows `i128`.
+pub fn compute_pro_rata_payout(
+    holder_shares: i128,
+    total_amount: i128,
+    total_shares: i128,
+) -> Result<i128, YieldError> {
+    if total_amount < 0 {
+        return Err(YieldError::InvalidAmount);
+    }
+    if total_shares <= 0 {
+        return Err(YieldError::ZeroSharesAtSnapshot);
+    }
+    if holder_shares <= 0 {
+        return Ok(0);
+    }
+    let numerator = holder_shares
+        .checked_mul(total_amount)
+        .ok_or(YieldError::Overflow)?;
+    Ok(numerator / total_shares)
+}
+
 #[contract]
 pub struct YieldDistributorContract;
 
 #[contractimpl]
 impl YieldDistributorContract {
-    /// Initializes the yield distributor with `admin` as the sole announcer and configuration authority.
+    /// Initializes the yield distributor with `admin` as the sole administrator.
+    /// Requires `admin` authorization to prevent front-running initialization.
     pub fn __constructor(env: Env, admin: Address) {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
@@ -128,7 +104,21 @@ impl YieldDistributorContract {
         }
     }
 
-    /// Returns `true` if distribution announcements and claims are paused.
+    /// Transfers administrator authority from the current admin to `new_admin`.
+    /// Requires current admin authorization and emits [`AdminTransferred`].
+    pub fn transfer_admin(env: Env, new_admin: Address) {
+        let old_admin = Self::admin(env.clone());
+        old_admin.require_auth();
+        env.storage().instance().set(&DataKey::Admin, &new_admin);
+        extend_instance(&env);
+        AdminTransferred {
+            old_admin,
+            new_admin,
+        }
+        .publish(&env);
+    }
+
+    /// Returns `true` if the contract is paused.
     pub fn paused(env: Env) -> bool {
         env.storage()
             .instance()
@@ -136,32 +126,12 @@ impl YieldDistributorContract {
             .unwrap_or(false)
     }
 
-    /// Pauses or unpauses distribution announcements and claims. Admin-only.
-    /// Emits [`Paused`].
+    /// Pauses or unpauses the contract. Admin-only.
     pub fn set_paused(env: Env, paused: bool) {
         let admin = Self::admin(env.clone());
         admin.require_auth();
         env.storage().instance().set(&DataKey::Paused, &paused);
         extend_instance(&env);
-        Paused { admin, paused }.publish(&env);
-    }
-
-    /// Returns the optional compliance contract address used to gate claims.
-    pub fn compliance(env: Env) -> Option<Address> {
-        env.storage().instance().get(&DataKey::Compliance)
-    }
-
-    /// Sets or clears the optional compliance contract used to gate claims. Admin-only.
-    /// Emits [`ComplianceUpdated`].
-    pub fn set_compliance(env: Env, compliance: Option<Address>) {
-        let admin = Self::admin(env.clone());
-        admin.require_auth();
-        match &compliance {
-            Some(addr) => env.storage().instance().set(&DataKey::Compliance, addr),
-            None => env.storage().instance().remove(&DataKey::Compliance),
-        }
-        extend_instance(&env);
-        ComplianceUpdated { admin, compliance }.publish(&env);
     }
 
     /// Returns the total number of announced distributions.
@@ -175,44 +145,6 @@ impl YieldDistributorContract {
     /// Returns the stored `Distribution` metadata for `id`, if it exists.
     pub fn get_distribution(env: Env, id: u32) -> Option<Distribution> {
         env.storage().persistent().get(&DataKey::Distribution(id))
-    }
-
-    /// Returns a paginated slice of historical distributions starting at `start_id` (1-indexed).
-    ///
-    /// Returns at most `min(limit, MAX_PAGE_SIZE)` entries in ascending ID order.
-    /// Returns an empty `Vec` if `limit == 0` or `start_id` exceeds `distribution_count()`.
-    pub fn list_distributions(env: Env, start_id: u32, limit: u32) -> Vec<Distribution> {
-        let mut results = Vec::new(&env);
-        if limit == 0 {
-            return results;
-        }
-
-        let total = Self::distribution_count(env.clone());
-        let first = if start_id == 0 { 1 } else { start_id };
-        if first > total {
-            return results;
-        }
-
-        let capped_limit = if limit > MAX_PAGE_SIZE {
-            MAX_PAGE_SIZE
-        } else {
-            limit
-        };
-        let end = first
-            .saturating_add(capped_limit)
-            .saturating_sub(1)
-            .min(total);
-
-        for id in first..=end {
-            if let Some(dist) = env
-                .storage()
-                .persistent()
-                .get::<DataKey, Distribution>(&DataKey::Distribution(id))
-            {
-                results.push_back(dist);
-            }
-        }
-        results
     }
 
     /// Returns `true` if `account` has already claimed distribution `id`.
