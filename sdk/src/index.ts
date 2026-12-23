@@ -8,7 +8,7 @@ export * from "./client.js";
 export * from "./registry.js";
 export * from "./governance.js";
 export * from "./vault.js";
-export * from "./tranche-writes.js";
+export * from "./tranche.js";
 export * from "./oracle.js";
 export * from "./utils.js";
 export * from "./mock.js";

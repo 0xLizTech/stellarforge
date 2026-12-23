@@ -7,8 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- `contracts/liquidity-pool-adapter`: scaffolded an allowlisted, compliance-screened swap boundary (#317, #319).
-- `docs`: documented the AMM integration decision and tranche audit checklist (#315, #316).
+- `sdk`: added a typed `TrancheClient` covering reads, writes, errors, and events (#310).
+- `tooling`: added tranche deployment configuration, manifest output, and default scenario model (#309, #312).
+- `liquidity-pool-adapter`: added compliance-gated deposit and withdrawal forwarding (#318).
 
 <!--
 Entry template (include only applicable sections in each release):
