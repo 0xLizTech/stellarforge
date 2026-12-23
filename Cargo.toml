@@ -9,7 +9,7 @@ members = [
     "contracts/oracle-adapter",
     "contracts/protocol-fee",
     "contracts/vault",
-    "contracts/sforge-token",
+    "contracts/tranche",
     "tools/benchmark",
 ]
 exclude = ["contracts/vault/fuzz"]
