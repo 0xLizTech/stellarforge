@@ -46,10 +46,9 @@ Entry template (include only applicable sections in each release):
 - Typed contract error mapping in `@stellarforge-protocol/sdk` (`ContractError`, `RwaAssetError`, `ComplianceError`, `RegistryError`, `GovernanceError`, `OracleAdapterError`, `VaultContractError`, and their corresponding `*ErrorCode` enums), automatically mapping Soroban `Error(Contract, #N)` failures to named error classes while preserving the numeric code (#159).
 ### Added
 
-- `sdk`: added off-chain claimable yield helpers (`computeClaimableAmount`, `computeClaimablesBatch`) with contract parity fixtures (#273).
-- `scripts/deploy.sh` & `.env.example`: added `yield-distributor` deployment, env variables, and manifest entry (#274).
-- `contracts/common`: added storage schema versioning and migration test harness (`migration.rs`) with sample v1→v2 migration test and architecture docs (#287).
-- `docs`: added Phase 1 mainnet launch checklist with audit, key ceremony, monitoring, communications, and owner assignments (#288).
+- `docs`: added yield distribution operator guide with CLI examples (#275) and yield-distributor security/audit handover checklist (#276).
+- `sdk`: completed `OracleAdapterClient` ABI coverage with `pendingAdmin`, `proposeAdmin`, `acceptAdmin`, and `cancelAdminTransfer` + unit tests (#277).
+- `scripts/deploy.sh` & `.env.example`: added explicit validation and documentation for `ORACLE_BASE`, `ORACLE_DECIMALS`, and `ORACLE_RESOLUTION` (#278).
 - Add `total_assets` query view to `vault` contract returning total AUM in base asset terms, and exposed via SDK `VaultClient.totalAssets` (#252).
 - Admin-configurable deposit and redemption fees (maximum 500 bps), management share accrual, fee events, and accounting tests in the vault (#230, #231).
 - Soroban-compatible representation and validation of the optional secondary vault oracle source; dual-admin authorization regression coverage for the vault (#232, #233).

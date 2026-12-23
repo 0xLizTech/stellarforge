@@ -74,6 +74,20 @@ if [[ "$NETWORK" == "mainnet" ]]; then
   fi
 fi
 
+# Validate oracle-adapter parameters (#278)
+if [[ -z "${ORACLE_BASE:-}" ]]; then
+  echo "error: ORACLE_BASE must be non-empty (e.g. USD)" >&2
+  exit 1
+fi
+if [[ ! "${ORACLE_DECIMALS:-}" =~ ^[0-9]+$ ]] || (( ORACLE_DECIMALS > 18 )); then
+  echo "error: ORACLE_DECIMALS must be an integer between 0 and 18 (got '${ORACLE_DECIMALS:-}')" >&2
+  exit 1
+fi
+if [[ ! "${ORACLE_RESOLUTION:-}" =~ ^[0-9]+$ ]] || (( ORACLE_RESOLUTION <= 0 )); then
+  echo "error: ORACLE_RESOLUTION must be a positive integer in seconds (got '${ORACLE_RESOLUTION:-}')" >&2
+  exit 1
+fi
+
 # Tool checks
 for tool in stellar jq shasum; do
   command -v "$tool" >/dev/null 2>&1 || {
