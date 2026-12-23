@@ -6,6 +6,7 @@ members = [
     "contracts/compliance",
     "contracts/governance",
     "contracts/oracle-adapter",
+    "contracts/protocol-fee",
     "contracts/vault",
     "contracts/sforge-token",
     "tools/benchmark",
