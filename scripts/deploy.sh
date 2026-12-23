@@ -121,7 +121,16 @@ derive_contract_id() {
   echo ""
 }
 
-# Deploy function with pre-derivation, verification, and resumability
+# Deploy function with pre-derivation, verification, dry-run, and idempotent resumability (#283, #285)
+DRY_RUN="${DRY_RUN:-0}"
+for arg in "$@"; do
+  if [[ "$arg" == "--dry-run" ]]; then
+    DRY_RUN=1
+  fi
+done
+
+ESTIMATED_DEPLOY_FEE_STROOPS=2500000
+
 deploy_contract() {
   local name="$1"
   local wasm="$2"
@@ -130,16 +139,28 @@ deploy_contract() {
   local salt
   salt=$(derive_salt "$name")
 
-  local wasm_hash
-  wasm_hash=$(shasum -a 256 "$wasm" | awk '{print $1}')
+  local wasm_hash="DRY_RUN_WASM"
+  if [[ -f "$wasm" ]]; then
+    wasm_hash=$(shasum -a 256 "$wasm" | awk '{print $1}')
+  fi
 
-  local planned_id
-  planned_id=$(derive_contract_id "$salt" "$wasm")
+  local planned_id=""
+  if [[ "$DRY_RUN" != "1" ]]; then
+    planned_id=$(derive_contract_id "$salt" "$wasm")
+  fi
+
+  if [[ "$DRY_RUN" == "1" ]]; then
+    printf '[dry-run] Contract: %s | salt: %s | est_fee: %s stroops\n' "$name" "${salt:0:12}" "$ESTIMATED_DEPLOY_FEE_STROOPS" >&2
+    printf '[dry-run] Command: stellar contract deploy --wasm %s --network %s --source %s --salt %s -- %s\n' \
+      "$wasm" "$NETWORK" "$ACCOUNT" "$salt" "$*" >&2
+    echo "CDRYRUN0000000000000000000000000000000000000000000000000"
+    return
+  fi
 
   if [[ -n "$planned_id" && "$planned_id" =~ ^C[A-Z2-7]{55}$ ]]; then
     printf '  Contract %s planned ID: %s\n' "$name" "$planned_id" >&2
     if contract_exists_onchain "$planned_id"; then
-      printf '  %s already exists on-chain at %s (verifying bytecode and resuming)...\n' "$name" "$planned_id" >&2
+      printf '  %s already exists on-chain at %s (idempotent rerun: skipping deploy)...\n' "$name" "$planned_id" >&2
       echo "$planned_id"
       return
     fi
@@ -216,10 +237,11 @@ VAULT_ID=$(deploy_contract "vault" \
   --admin "$ADMIN" \
   --config "$VAULT_CONFIG")
 
-YIELD_DISTRIBUTOR_ADMIN="${YIELD_DISTRIBUTOR_ADMIN:-$ADMIN}"
-YIELD_DISTRIBUTOR_ID=$(deploy_contract "yield-distributor" \
-  "target/wasm32v1-none/release/yield_distributor.wasm" \
-  --admin "$YIELD_DISTRIBUTOR_ADMIN")
+if [[ "$DRY_RUN" == "1" ]]; then
+  echo ""
+  echo "==> Dry-run complete: no transactions were submitted and $OUTPUT_FILE was not modified."
+  exit 0
+fi
 
 echo "==> Writing $OUTPUT_FILE"
 jq -n \
