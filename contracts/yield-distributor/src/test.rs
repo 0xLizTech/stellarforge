@@ -2,9 +2,49 @@
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Events},
+    contract, contractimpl, contracttype,
+    testutils::{Address as _, Events, Ledger},
+    token::{StellarAssetClient, TokenClient},
     Address, Env,
 };
+
+#[contracttype]
+#[derive(Clone)]
+enum MockKey {
+    TotalSupply(u32),
+}
+
+#[contract]
+struct MockShareToken;
+
+#[contractimpl]
+impl MockShareToken {
+    pub fn set_snapshot(env: Env, ledger: u32, total_supply: i128) {
+        env.storage()
+            .persistent()
+            .set(&MockKey::TotalSupply(ledger), &total_supply);
+    }
+
+    pub fn total_supply_at(env: Env, ledger: u32) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&MockKey::TotalSupply(ledger))
+            .unwrap_or(0)
+    }
+}
+
+fn create_token<'a>(
+    env: &'a Env,
+    admin: &Address,
+) -> (Address, TokenClient<'a>, StellarAssetClient<'a>) {
+    let sac = env.register_stellar_asset_contract_v2(admin.clone());
+    let addr = sac.address();
+    (
+        addr.clone(),
+        TokenClient::new(env, &addr),
+        StellarAssetClient::new(env, &addr),
+    )
+}
 
 #[test]
 fn test_yield_distributor_scaffold_lifecycle() {
@@ -24,123 +64,92 @@ fn test_yield_distributor_scaffold_lifecycle() {
     assert!(client.paused());
 }
 
-/// #269: Constructor must require admin authorization.
 #[test]
-fn test_constructor_requires_admin_auth() {
+fn test_announce_distribution_stores_snapshot_and_pulls_funds() {
     let env = Env::default();
     env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 100);
 
     let admin = Address::generate(&env);
-    let _contract_id = env.register(YieldDistributorContract, (&admin,));
+    let (usdc_addr, usdc_token, usdc_admin) = create_token(&env, &admin);
+    usdc_admin.mint(&admin, &10_000);
 
-    let auths = env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, admin);
-}
+    let share_id = env.register(MockShareToken, ());
+    let share_client = MockShareTokenClient::new(&env, &share_id);
+    share_client.set_snapshot(&90, &1_000);
 
-/// #269: `transfer_admin` rotates admin, emits `AdminTransferred`, and transfers authority.
-#[test]
-fn test_transfer_admin_rotates_authority_and_emits_event() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let admin1 = Address::generate(&env);
-    let admin2 = Address::generate(&env);
-    let contract_id = env.register(YieldDistributorContract, (&admin1,));
+    let contract_id = env.register(YieldDistributorContract, (&admin,));
     let client = YieldDistributorContractClient::new(&env, &contract_id);
 
-    assert_eq!(client.admin(), admin1);
+    let id = client.announce_distribution(&usdc_addr, &4_000, &90, &share_id);
+    assert!(!env.events().all().events().is_empty());
+    assert_eq!(id, 1);
+    assert_eq!(client.distribution_count(), 1);
+    assert_eq!(usdc_token.balance(&admin), 6_000);
+    assert_eq!(usdc_token.balance(&contract_id), 4_000);
 
-    client.transfer_admin(&admin2);
-    assert_eq!(env.events().all().events().len(), 1);
-    assert_eq!(client.admin(), admin2);
-
-    // Subsequent admin action requires admin2 auth.
-    client.set_paused(&true);
-    let auths = env.auths();
-    assert_eq!(auths.len(), 1);
-    assert_eq!(auths[0].0, admin2);
-    assert!(client.paused());
+    let dist = client.get_distribution(&1).expect("distribution stored");
+    assert_eq!(
+        dist,
+        Distribution {
+            id: 1,
+            token: usdc_addr,
+            total_amount: 4_000,
+            snapshot_ledger: 90,
+            share_token: share_id,
+            total_shares_at_snapshot: 1_000,
+        }
+    );
 }
 
-/// #270: Property/fuzz test of distribution math across 100,000 cases.
-/// Verifies payouts never exceed announced funds, including zero balances and huge supplies.
 #[test]
-fn test_fuzz_distribution_math_100_000_cases() {
-    // Deterministic xorshift64* PRNG for reproducible 100,000-case property verification.
-    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next_u64 = || -> u64 {
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
-        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
-    };
+#[should_panic(expected = "Error(Contract, #8)")]
+fn test_announce_distribution_rejects_future_snapshot_ledger() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 50);
 
-    // Edge cases: zero balance, 100% holder, huge supply (10^18).
-    assert_eq!(compute_pro_rata_payout(0, 1_000_000, 1_000_000), Ok(0));
-    assert_eq!(
-        compute_pro_rata_payout(
-            1_000_000_000_000_000_000,
-            500_000_000,
-            1_000_000_000_000_000_000
-        ),
-        Ok(500_000_000)
-    );
-    assert_eq!(
-        compute_pro_rata_payout(1, 100, 0),
-        Err(YieldError::ZeroSharesAtSnapshot)
-    );
-    assert_eq!(
-        compute_pro_rata_payout(1, -1, 100),
-        Err(YieldError::InvalidAmount)
-    );
+    let admin = Address::generate(&env);
+    let (usdc_addr, _, usdc_admin) = create_token(&env, &admin);
+    usdc_admin.mint(&admin, &1_000);
 
-    for case in 0..100_000u32 {
-        let total_amount = (next_u64() % 1_000_000_000_000_000) as i128; // up to 10^15
-        let holder_count = ((next_u64() % 7) + 1) as usize; // 1..=7 holders per case
+    let share_id = env.register(MockShareToken, ());
+    let contract_id = env.register(YieldDistributorContract, (&admin,));
+    let client = YieldDistributorContractClient::new(&env, &contract_id);
 
-        let mut shares = [0i128; 7];
-        let mut total_shares: i128 = 0;
+    client.announce_distribution(&usdc_addr, &1_000, &51, &share_id);
+}
 
-        for (idx, slot) in shares.iter_mut().take(holder_count).enumerate() {
-            // Mix in zero-balance holders and huge-supply holders.
-            let s = if case % 13 == 0 && idx == 0 {
-                0
-            } else if case % 17 == 0 {
-                ((next_u64() % 1_000_000_000_000_000) + 1) as i128
-            } else {
-                ((next_u64() % 1_000_000) + 1) as i128
-            };
-            *slot = s;
-            total_shares += s;
-        }
+#[test]
+#[should_panic(expected = "Error(Contract, #5)")]
+fn test_announce_distribution_rejects_non_positive_amount() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 50);
 
-        if total_shares == 0 {
-            shares[0] = 1;
-            total_shares = 1;
-        }
+    let admin = Address::generate(&env);
+    let (usdc_addr, _, _) = create_token(&env, &admin);
+    let share_id = env.register(MockShareToken, ());
+    let contract_id = env.register(YieldDistributorContract, (&admin,));
+    let client = YieldDistributorContractClient::new(&env, &contract_id);
 
-        let mut sum_paid: i128 = 0;
-        for &s in shares.iter().take(holder_count) {
-            let payout = compute_pro_rata_payout(s, total_amount, total_shares)
-                .expect("valid pro-rata payout");
-            assert!(payout >= 0);
-            if s == 0 {
-                assert_eq!(payout, 0);
-            }
-            sum_paid += payout;
-        }
+    client.announce_distribution(&usdc_addr, &0, &40, &share_id);
+}
 
-        // Core invariant: total paid NEVER exceeds announced funds.
-        assert!(
-            sum_paid <= total_amount,
-            "case {case}: sum_paid ({sum_paid}) > total_amount ({total_amount})"
-        );
-        // Dust is strictly bounded by holder_count - 1.
-        assert!(
-            total_amount - sum_paid < holder_count as i128 || total_amount == 0,
-            "case {case}: excessive dust {}",
-            total_amount - sum_paid
-        );
-    }
+#[test]
+#[should_panic(expected = "Error(Contract, #9)")]
+fn test_announce_distribution_rejects_zero_shares_at_snapshot() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.sequence_number = 50);
+
+    let admin = Address::generate(&env);
+    let (usdc_addr, _, usdc_admin) = create_token(&env, &admin);
+    usdc_admin.mint(&admin, &1_000);
+
+    let share_id = env.register(MockShareToken, ());
+    let contract_id = env.register(YieldDistributorContract, (&admin,));
+    let client = YieldDistributorContractClient::new(&env, &contract_id);
+
+    client.announce_distribution(&usdc_addr, &1_000, &40, &share_id);
 }

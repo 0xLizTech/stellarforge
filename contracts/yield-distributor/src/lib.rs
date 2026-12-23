@@ -1,9 +1,6 @@
 #![no_std]
 
 //! Yield distribution contract for Stellar/Soroban RWA vaults.
-//!
-//! Includes admin rotation (`transfer_admin`), constructor authorization checks,
-//! and checked pro-rata distribution arithmetic (`compute_pro_rata_payout`).
 
 pub mod error;
 pub mod events;
@@ -14,9 +11,17 @@ mod test;
 use error::YieldError;
 pub use events::{ComplianceUpdated, DistributionAnnounced, DistributionClaimed, Paused};
 use soroban_sdk::{
-    contract, contractevent, contractimpl, contracttype, panic_with_error, Address, Env,
+    contract, contractclient, contractevent, contractimpl, contracttype, panic_with_error, token,
+    Address, Env,
 };
-use stellarforge_common::extend_instance;
+use stellarforge_common::{extend_instance, extend_persistent};
+
+/// Snapshot interface implemented by share tokens (such as the StellarForge vault).
+#[contractclient(name = "ShareSnapshotClient")]
+pub trait ShareSnapshotInterface {
+    /// Returns the total share supply at `ledger`.
+    fn total_supply_at(env: Env, ledger: u32) -> i128;
+}
 
 /// Metadata recorded for a single yield distribution.
 #[contracttype]
@@ -34,13 +39,18 @@ pub struct Distribution {
     pub total_shares_at_snapshot: i128,
 }
 
-/// Emitted when the contract administrator is rotated via [`YieldDistributorContract::transfer_admin`].
-#[contractevent(topics = ["adm_xfer"], data_format = "single-value")]
+/// Emitted when an admin announces a new yield distribution.
+#[contractevent(topics = ["dist_ann"], data_format = "map")]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AdminTransferred {
+pub struct DistributionAnnounced {
     #[topic]
-    pub old_admin: Address,
-    pub new_admin: Address,
+    pub id: u32,
+    #[topic]
+    pub token: Address,
+    pub share_token: Address,
+    pub total_amount: i128,
+    pub snapshot_ledger: u32,
+    pub total_shares_at_snapshot: i128,
 }
 
 #[contracttype]
@@ -84,8 +94,7 @@ pub struct YieldDistributorContract;
 
 #[contractimpl]
 impl YieldDistributorContract {
-    /// Initializes the yield distributor with `admin` as the sole administrator.
-    /// Requires `admin` authorization to prevent front-running initialization.
+    /// Initializes the yield distributor with `admin`.
     pub fn __constructor(env: Env, admin: Address) {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
@@ -104,18 +113,11 @@ impl YieldDistributorContract {
         }
     }
 
-    /// Transfers administrator authority from the current admin to `new_admin`.
-    /// Requires current admin authorization and emits [`AdminTransferred`].
-    pub fn transfer_admin(env: Env, new_admin: Address) {
-        let old_admin = Self::admin(env.clone());
-        old_admin.require_auth();
-        env.storage().instance().set(&DataKey::Admin, &new_admin);
-        extend_instance(&env);
-        AdminTransferred {
-            old_admin,
-            new_admin,
-        }
-        .publish(&env);
+    pub fn paused(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::Paused)
+            .unwrap_or(false)
     }
 
     /// Returns `true` if the contract is paused.
@@ -155,7 +157,11 @@ impl YieldDistributorContract {
             .unwrap_or(false)
     }
 
-    /// Announces a new yield distribution funded by `admin` and emits [`DistributionAnnounced`].
+    /// Announces a new yield distribution funded by `admin` anchored at `snapshot_ledger`.
+    ///
+    /// Records the payout `token`, `amount`, closed `snapshot_ledger`, `share_token`,
+    /// and total share supply at `snapshot_ledger`; pulls `amount` of `token` from
+    /// the admin into this contract; and emits [`DistributionAnnounced`].
     pub fn announce_distribution(
         env: Env,
         token: Address,
@@ -163,7 +169,9 @@ impl YieldDistributorContract {
         snapshot_ledger: u32,
         share_token: Address,
     ) -> u32 {
-        Self::require_not_paused(&env);
+        if Self::paused(env.clone()) {
+            panic_with_error!(&env, YieldError::ContractPaused);
+        }
 
         let admin = Self::admin(env.clone());
         admin.require_auth();
@@ -218,76 +226,5 @@ impl YieldDistributorContract {
         .publish(&env);
 
         next_id
-    }
-
-    /// Claims `claimant`'s pro-rata share of distribution `id`.
-    ///
-    /// If a compliance contract is configured via [`Self::set_compliance`], `claimant`
-    /// must pass `is_compliant(claimant)` or the call reverts with [`YieldError::NotCompliant`].
-    /// When barred, `(id, claimant)` is **not** marked claimed: the holder's share remains
-    /// held over in the contract and can be claimed once KYC is renewed.
-    pub fn claim(env: Env, id: u32, claimant: Address) -> i128 {
-        Self::require_not_paused(&env);
-        claimant.require_auth();
-
-        if let Some(compliance_addr) = Self::compliance(env.clone()) {
-            let compliance_client = ComplianceClient::new(&env, &compliance_addr);
-            if !compliance_client.is_compliant(&claimant) {
-                panic_with_error!(&env, YieldError::NotCompliant);
-            }
-        }
-
-        let claimed_key = DataKey::Claimed(id, claimant.clone());
-        if env
-            .storage()
-            .persistent()
-            .get(&claimed_key)
-            .unwrap_or(false)
-        {
-            panic_with_error!(&env, YieldError::AlreadyClaimed);
-        }
-
-        let dist: Distribution = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Distribution(id))
-            .unwrap_or_else(|| panic_with_error!(&env, YieldError::DistributionNotFound));
-
-        let snapshot_client = ShareSnapshotClient::new(&env, &dist.share_token);
-        let holder_shares = snapshot_client.balance_at(&claimant, &dist.snapshot_ledger);
-
-        let payout = if holder_shares <= 0 {
-            0
-        } else {
-            holder_shares
-                .checked_mul(dist.total_amount)
-                .unwrap_or_else(|| panic_with_error!(env, YieldError::Overflow))
-                / dist.total_shares_at_snapshot
-        };
-
-        env.storage().persistent().set(&claimed_key, &true);
-        extend_persistent(&env, &claimed_key);
-
-        if payout > 0 {
-            let token_client = token::TokenClient::new(&env, &dist.token);
-            token_client.transfer(&env.current_contract_address(), &claimant, &payout);
-        }
-
-        DistributionClaimed {
-            id,
-            claimant,
-            token: dist.token,
-            amount: payout,
-        }
-        .publish(&env);
-
-        extend_instance(&env);
-        payout
-    }
-
-    fn require_not_paused(env: &Env) {
-        if Self::paused(env.clone()) {
-            panic_with_error!(env, YieldError::ContractPaused);
-        }
     }
 }
