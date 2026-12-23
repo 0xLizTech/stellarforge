@@ -1,50 +1,63 @@
-# StellarForge Dashboard
+# StellarForge dashboard
 
-Reference dashboard for the StellarForge RWA protocol — Phase 3's exit
-criterion for a maintained example app (see [ROADMAP.md](../../ROADMAP.md),
-Phase 3, and [PRD §5.6](../../docs/prd/PRODUCT_REQUIREMENTS.md)).
+A small reference dashboard for Stellar **testnet**: connect Freighter, deposit
+into a vault, and vote on a governance proposal. It is a static Next.js export.
 
-This is a scaffold (issue #342): a Next.js app, built with the App Router,
-depending on `@stellarforge-protocol/sdk` as a sibling package (`file:`
-dependency, since this repo has no workspace tool wiring packages together —
-see `sdk-ci.yml`, which likewise `cd`s into `sdk/` and runs plain `npm ci`
-rather than a workspace install). The home page makes one real call into the
-SDK (`isValidStellarAddress`) so the dependency is proven to resolve and
-build, not just declared. Vault positions and governance proposals are
-separate, later issues.
+It calls `@stellar/stellar-sdk` directly rather than the StellarForge SDK.
 
-`/assets` (issue #344) is the first real, on-chain-reading page: it pages
-through the registry's `list_assets`/`get_asset` to list every asset
-registered on testnet, with its asset class and `active` flag.
+## Run it
 
-## Getting started
+Node.js 22.12 or later, and the [Freighter](https://www.freighter.app) extension
+set to Testnet.
 
 ```bash
-cd sdk && npm ci && npm run build   # the dashboard depends on sdk/dist
-cd ../apps/dashboard
-npm install
-NEXT_PUBLIC_REGISTRY_CONTRACT_ID=<testnet registry contract id> npm run dev
+cd apps/dashboard
+npm ci
+NEXT_PUBLIC_VAULT_ID=C... NEXT_PUBLIC_GOVERNANCE_ID=C... npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000).
+| Variable | Meaning |
+|---|---|
+| `NEXT_PUBLIC_VAULT_ID` | Testnet vault contract. Deposits are disabled without it. |
+| `NEXT_PUBLIC_GOVERNANCE_ID` | Testnet governance contract. Voting is disabled without it. |
+| `NEXT_PUBLIC_RPC_URL` | Defaults to the public testnet RPC. |
+| `NEXT_PUBLIC_BASE_PATH` | Set when serving from a subdirectory. |
 
-### Environment variables
+The network is fixed to testnet in the code. The app refuses to connect or sign
+when Freighter is on another network.
 
-- `NEXT_PUBLIC_REGISTRY_CONTRACT_ID` (required for `/assets`) — the deployed
-  testnet registry contract's address.
-- `NEXT_PUBLIC_SOROBAN_RPC_URL` (optional) — defaults to the public testnet
-  RPC (`https://soroban-testnet.stellar.org`).
-- `NEXT_PUBLIC_NETWORK_PASSPHRASE` (optional) — defaults to the testnet
-  passphrase.
+Governance in Phase 1 is advisory, and the vote weight is whatever the voter
+declares.
 
-## Scripts
+## End to end tests
 
-- `npm run dev` — development server
-- `npm run build` — production build (what CI runs)
-- `npm run start` — serve a production build
-- `npm run lint` — ESLint
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
 
-## Status
+The tests build the export and drive it in Chromium. A mock stands in for the
+Soroban RPC and for the Freighter extension, so they need no network, funds or
+wallet. They check the contract, function, arguments and signature of each
+submitted transaction. They do not execute contract code, so they are not proof
+that the contracts behave on testnet.
 
-`/assets` reads live testnet registry state. Vault positions and
-governance proposal pages are not built yet.
+## Pull request previews
+
+`dashboard-preview.yml` builds a pull request with a read-only token.
+`dashboard-preview-deploy.yml` then publishes the build to the `gh-pages` branch
+under `pr-<number>/`, comments the URL, and removes the directory when the pull
+request closes.
+
+A maintainer sets this up once:
+
+1. In **Settings → Pages**, deploy from the `gh-pages` branch. The first preview
+   creates that branch.
+2. Optionally set the repository variables `TESTNET_VAULT_ID` and
+   `TESTNET_GOVERNANCE_ID`. GitHub may withhold them from fork builds, which then
+   show the forms as not configured.
+
+The publishing workflow runs from the default branch, so previews start with
+pull requests opened or updated after it is merged. Previews contain code from
+unmerged pull requests: review a change before connecting a wallet to it, and
+only ever use a testnet account.

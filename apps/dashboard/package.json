@@ -2,31 +2,31 @@
   "name": "@stellarforge-protocol/dashboard",
   "version": "0.1.0",
   "private": true,
-  "description": "Reference dashboard for the StellarForge RWA protocol (Phase 3 scaffold, issue #342)",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
-    "lint": "next lint"
-  },
-  "dependencies": {
-    "@creit.tech/stellar-wallets-kit": "^2.8.0",
-    "@stellarforge-protocol/sdk": "file:../../sdk",
-    "next": "^15.1.0",
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test"
   },
   "devDependencies": {
-    "@eslint/eslintrc": "^3.2.0",
-    "@types/node": "^22.10.0",
-    "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0",
-    "eslint": "^9.17.0",
-    "eslint-config-next": "^15.1.0",
-    "typescript": "^5.7.0"
+    "@playwright/test": "1.66.1",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.9.3"
   },
-  "engines": {
-    "node": ">=20.9.0"
+  "dependencies": {
+    "@stellar/freighter-api": "6.0.2",
+    "@stellar/stellar-sdk": "17.5.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
-  "license": "Apache-2.0"
+  "overrides": {
+    "semver": "^7.8.6"
+  }
 }

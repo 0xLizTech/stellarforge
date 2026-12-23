@@ -2,54 +2,49 @@ name: Dashboard CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
     paths:
       - "apps/dashboard/**"
-      - "sdk/src/**"
-      - "sdk/package.json"
       - ".github/workflows/dashboard-ci.yml"
   pull_request:
-    branches: [main, develop]
+    branches: [main]
     paths:
       - "apps/dashboard/**"
-      - "sdk/src/**"
-      - "sdk/package.json"
       - ".github/workflows/dashboard-ci.yml"
 
+permissions:
+  contents: read
+
 jobs:
-  build:
-    name: Build
+  e2e:
+    name: Type check and end to end tests
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/dashboard
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "22.13"
+          node-version: "22"
           cache: "npm"
-          cache-dependency-path: |
-            sdk/package-lock.json
-            apps/dashboard/package-lock.json
+          cache-dependency-path: apps/dashboard/package-lock.json
 
-      # apps/dashboard depends on the SDK via a `file:` reference to
-      # sdk/dist, not sdk/src — the same local-package shape sdk-ci.yml's
-      # own jobs rely on elsewhere in this repo, since there is no workspace
-      # tool wiring sdk and apps/dashboard together.
-      - name: Install and build the SDK
-        working-directory: sdk
-        run: |
-          npm ci
-          npm run build
+      - run: npm ci
 
-      - name: Install dashboard dependencies
-        working-directory: apps/dashboard
-        run: npm install
+      - run: npx playwright install --with-deps chromium
 
-      - name: Lint
-        working-directory: apps/dashboard
-        run: npm run lint
+      # The tests build the static export themselves, pointed at a mock chain.
+      - run: npm run test:e2e
 
-      - name: Build
-        working-directory: apps/dashboard
-        run: npm run build
+      # After the build, which generates the route types tsconfig includes.
+      - run: npm run typecheck
+
+      - name: Upload the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report
+          path: apps/dashboard/playwright-report/
+          retention-days: 7

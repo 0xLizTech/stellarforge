@@ -1,22 +1,17 @@
 import type { Metadata } from "next";
-import WalletConnect from "../components/WalletConnect";
+import type { ReactNode } from "react";
+
+import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "StellarForge Dashboard",
-  description: "Reference dashboard for the StellarForge RWA protocol",
+  title: "StellarForge dashboard (testnet)",
+  description: "Reference dashboard for the StellarForge protocol on Stellar testnet.",
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{ children: React.ReactNode }>) {
+export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body>
-        <header>
-          <WalletConnect />
-        </header>
-        {children}
-      </body>
+      <body>{children}</body>
     </html>
   );
 }
