@@ -7,8 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Added a manifest-generated static protocol status page, Phase 2 audit scope, and testnet bug-hunt kit (#291, #292, #293).
-- `tranche`: added bounded, evidence-linked default reporting by an authorized role (#301).
+- `tranche`: added senior-first yield, junior-first loss impairment, compliance-gated deposits, pause, and seniority-based wind-down (#299, #300, #304, #305).
 
 <!--
 Entry template (include only applicable sections in each release):
