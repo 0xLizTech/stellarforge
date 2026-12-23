@@ -25,7 +25,7 @@ module.exports = {
         "governance",
         "oracle-adapter",
         "vault",
-        "zk-verifier",
+        "tranche",
         "common",
         "sdk",
         "ci",

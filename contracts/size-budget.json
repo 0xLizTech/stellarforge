@@ -24,9 +24,9 @@
     "baseline_bytes": 20141,
     "max_bytes": 28672
   },
-  "zk-verifier": {
-    "wasm": "zk_verifier.wasm",
-    "baseline_bytes": 13997,
-    "max_bytes": 20480
+  "tranche": {
+    "wasm": "tranche.wasm",
+    "baseline_bytes": 0,
+    "max_bytes": 32768
   }
 }

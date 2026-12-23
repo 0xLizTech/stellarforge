@@ -5,7 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [lib]
-name = "contracts_tranche"
+name = "tranche"
 crate-type = ["cdylib", "rlib"]
 
 [features]
@@ -17,4 +17,3 @@ stellarforge-common = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
-compliance = { path = "../compliance", features = ["testutils"] }

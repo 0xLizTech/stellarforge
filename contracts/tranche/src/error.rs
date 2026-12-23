@@ -12,28 +12,20 @@ use soroban_sdk::contracterror;
 pub enum TrancheError {
     /// Configuration or admin state was absent when an entry point needed it.
     NotInitialized = 1,
+    /// `class_count` was zero or exceeded `MAX_CLASS_COUNT`.
+    InvalidClassCount = 2,
+    /// A per-class `size_cap_bps` value was zero.
+    InvalidSizeCap = 3,
+    /// The `size_cap_bps` values across all classes do not sum to exactly 10_000.
+    SizeCapSumMismatch = 4,
+    /// A per-class `target_yield_bps` exceeded `MAX_YIELD_BPS`.
+    InvalidTargetYield = 5,
+    /// The `classes` vec length did not match `class_count`.
+    ClassCountMismatch = 6,
+    /// `name` or `symbol` was empty for a tranche class.
+    InvalidMetadata = 7,
     /// The contract is paused; state-changing calls are refused.
-    ContractPaused = 2,
-    /// Amount was zero or negative.
-    InvalidAmount = 3,
-    /// Holder's balance is below the requested amount.
-    InsufficientBalance = 4,
-    /// Spender's allowance is below the requested amount.
-    InsufficientAllowance = 5,
-    /// An arithmetic operation overflowed `i128`.
-    Overflow = 6,
-    /// The tranche class id is invalid or not found.
-    InvalidTrancheClass = 7,
-    /// Depositing to this tranche class would exceed its configured cap.
-    ExceedsTrancheClassCap = 8,
-    /// Underlying token transfer failed.
-    TransferFailed = 9,
-    /// A party to the transfer lacks the required verification level.
-    NotCompliant = 10,
-    /// The class cap is configured as negative or invalid.
-    InvalidClassCap = 11,
-    /// The underlying asset address is invalid or not a token.
-    InvalidUnderlying = 12,
-    /// Initial configuration or minting allocation was invalid.
-    InvalidConfiguration = 13,
+    ContractPaused = 8,
+    /// The underlying token contract address was absent.
+    InvalidUnderlying = 9,
 }
