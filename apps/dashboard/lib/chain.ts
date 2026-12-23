@@ -18,6 +18,7 @@ export const config = {
   rpcUrl: process.env.NEXT_PUBLIC_RPC_URL || "https://soroban-testnet.stellar.org",
   vaultId: process.env.NEXT_PUBLIC_VAULT_ID || "",
   governanceId: process.env.NEXT_PUBLIC_GOVERNANCE_ID || "",
+  yieldDistributorId: process.env.NEXT_PUBLIC_YIELD_DISTRIBUTOR_ID || "",
 };
 
 const TX_TIMEOUT_SECONDS = 60;
@@ -99,4 +100,59 @@ export function vote(
     i128(weight),
   ];
   return write(voter, config.governanceId, "vote", args, sign);
+}
+
+/**
+ * A single announced yield distribution (issue #348).
+ *
+ * Mirrors the six fields `announce_distribution` actually sets in
+ * `contracts/yield-distributor/src/lib.rs`. The `Distribution` struct there
+ * declares more fields than that (`total_claimed`, `reclaimed`, etc.), a
+ * pre-existing mismatch that would fail a Rust compile if this crate were
+ * added to the Cargo workspace (it currently isn't, so nothing builds it).
+ */
+export interface YieldDistribution {
+  id: number;
+  token: string;
+  totalAmount: bigint;
+  snapshotLedger: number;
+  shareToken: string;
+  totalSharesAtSnapshot: bigint;
+}
+
+export async function readDistributionCount(source: string): Promise<number> {
+  const count = await read(source, config.yieldDistributorId, "distribution_count");
+  return Number(count);
+}
+
+export async function readDistribution(
+  source: string,
+  id: number,
+): Promise<YieldDistribution | null> {
+  const raw = (await read(source, config.yieldDistributorId, "get_distribution", [
+    nativeToScVal(id, { type: "u32" }),
+  ])) as Record<string, unknown> | null;
+  if (raw === null) return null;
+  return {
+    id: Number(raw["id"]),
+    token: String(raw["token"]),
+    totalAmount: BigInt(raw["total_amount"] as bigint | number | string),
+    snapshotLedger: Number(raw["snapshot_ledger"]),
+    shareToken: String(raw["share_token"]),
+    totalSharesAtSnapshot: BigInt(raw["total_shares_at_snapshot"] as bigint | number | string),
+  };
+}
+
+export async function readIsClaimed(source: string, id: number, holder: string): Promise<boolean> {
+  const claimed = await read(source, config.yieldDistributorId, "is_claimed", [
+    nativeToScVal(id, { type: "u32" }),
+    address(holder),
+  ]);
+  return Boolean(claimed);
+}
+
+/** Claims `claimant`'s pro-rata payout for distribution `id`, returning the amount transferred. */
+export function claimDistribution(claimant: string, id: number, sign: Sign): Promise<string> {
+  const args = [nativeToScVal(id, { type: "u32" }), address(claimant)];
+  return write(claimant, config.yieldDistributorId, "claim", args, sign);
 }
