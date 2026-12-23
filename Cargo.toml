@@ -7,8 +7,7 @@ members = [
     "contracts/governance",
     "contracts/oracle-adapter",
     "contracts/vault",
-    "contracts/prototypes/groth16-verifier",
-    "contracts/prototypes/plonk-verifier",
+    "contracts/sforge-token",
     "tools/benchmark",
 ]
 exclude = ["contracts/vault/fuzz"]
