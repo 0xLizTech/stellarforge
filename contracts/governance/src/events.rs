@@ -145,15 +145,77 @@ pub struct PassThresholdSet {
     pub pass_threshold_bps: u32,
 }
 
-/// Published by `set_proposal_action` (#324). `args` is omitted: it is
-/// arbitrary XDR-encoded payload data, not something an indexer's topic
-/// filter benefits from, and is already readable via `get_proposal` for
-/// anyone who needs it.
+// ── Governance Execution Hooks (Phase 3, #325–#328) ─────────────────────────
+//
+// See docs/architecture/010-governance-execution-hooks.md for the full
+// design: a passed proposal's configured action is queued, sits behind a
+// fixed timelock a guardian may cancel within, and only then executes a
+// cross-contract call restricted to an admin-configured allowlist.
+
+/// Published by `set_proposal_action`. `args` is omitted from the event:
+/// it's arbitrary call-argument data already readable via `get_proposal`,
+/// and keeping it out keeps this event small regardless of call shape.
 #[contractevent(topics = ["set_action"], data_format = "map")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ProposalActionSet {
     #[topic]
     pub proposal_id: u64,
     pub target: Address,
     pub function: Symbol,
+}
+
+/// Published by `allow_target` (#327).
+#[contractevent(topics = ["allow_target"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetAllowed {
+    pub target: Address,
+    pub function: Symbol,
+}
+
+/// Published by `disallow_target` (#327).
+#[contractevent(topics = ["disallow_target"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TargetDisallowed {
+    pub target: Address,
+    pub function: Symbol,
+}
+
+/// Published by `queue_proposal` (#325).
+#[contractevent(topics = ["queue"], data_format = "map")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProposalQueued {
+    #[topic]
+    pub proposal_id: u64,
+    pub queued_at_ledger: u32,
+}
+
+/// Published by `execute_proposal` (#325), once the cross-contract call has
+/// returned successfully — a reverting call reverts this event too, since
+/// Soroban transactions are atomic.
+#[contractevent(topics = ["execute"], data_format = "map")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProposalExecuted {
+    #[topic]
+    pub proposal_id: u64,
+    pub target: Address,
+    pub function: Symbol,
+}
+
+/// Published by `set_guardian` (#326).
+#[contractevent(topics = ["set_guardian"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianSet {
+    pub guardian: Option<Address>,
+}
+
+/// Published by `cancel_queued` (#326). The guardian never reverses an
+/// already-executed proposal and never accelerates one still timelocked —
+/// this event only ever fires inside the same window `execute_proposal`
+/// itself is still blocked by.
+#[contractevent(topics = ["cancel_queued"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecutionCancelled {
+    #[topic]
+    pub proposal_id: u64,
+    pub guardian: Address,
 }

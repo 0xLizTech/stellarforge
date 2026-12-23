@@ -59,10 +59,37 @@ pub enum GovernanceError {
     /// `propose` matches another currently-active proposal's title and
     /// description hash.
     DuplicateActiveProposal = 19,
-    /// `set_proposal_action` was given an `args` payload longer than
-    /// `MAX_ACTION_ARGS_BYTES`.
-    ActionArgsTooLarge = 20,
     /// `set_proposal_action` was called by neither the proposer nor the
     /// admin.
-    NotAuthorizedToSetAction = 21,
+    NotAuthorizedToSetAction = 20,
+    /// `queue_proposal` or `execute_proposal` was called on a proposal with
+    /// no action configured via `set_proposal_action`.
+    NoActionSet = 21,
+    /// `queue_proposal` was called on a proposal that is not `Passed` (it
+    /// may still be `Active`, or it may already be `Rejected`, `Executed` or
+    /// `Cancelled`), or `execute_proposal` ran against a proposal whose
+    /// status moved on since it was queued (e.g. a guardian cancellation).
+    ProposalNotPassed = 22,
+    /// `queue_proposal` was called on a proposal that is already queued.
+    AlreadyQueued = 23,
+    /// `execute_proposal` or `cancel_queued` was called on a proposal that
+    /// has not been queued (or whose queue entry was already consumed by a
+    /// prior execution or cancellation).
+    NotQueued = 24,
+    /// `execute_proposal` was called before `EXECUTION_TIMELOCK_LEDGERS` had
+    /// elapsed since `queue_proposal`.
+    TimelockNotElapsed = 25,
+    /// `execute_proposal` targeted a (contract, function) pair that is not
+    /// on the allowlist `allow_target` configures.
+    TargetNotAllowed = 26,
+    /// `cancel_queued` was called while no guardian is configured.
+    NoGuardianConfigured = 27,
+    /// `cancel_queued` was called by an address other than the configured
+    /// guardian.
+    NotGuardian = 28,
+    /// `cancel_queued` was called after `EXECUTION_TIMELOCK_LEDGERS` had
+    /// already elapsed: the guardian's window to stop this execution has
+    /// closed, matching `execute_proposal`'s own unlock condition exactly so
+    /// there is no gap in which neither can act.
+    TimelockWindowClosed = 29,
 }
