@@ -73,6 +73,13 @@ compliant for up to 7 days even if the provider revokes their credential
 off-chain. `revoke_zk` lets the admin end it early. Shortening windows in the
 circuit shortens the exposure.
 
+**F10: key storage by circuit (#364).** Only the admin can register, rotate,
+remove or assign circuit keys, and each change publishes an event. The prover
+cannot choose the circuit, and a consumer whose circuit was removed is refused
+rather than moved to `default`. Rotation does not clear statuses that
+`compliance` already cached. The system-wide view is in the
+[ZK compliance threat model](zk-compliance.md).
+
 ## Residual risks
 
 - **No real circuit or ceremony exists in this repository.** The test key in

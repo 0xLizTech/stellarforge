@@ -1,21 +1,23 @@
 #![cfg(all(test, feature = "testutils"))]
 
 //! Tests for the Groth16 verifier (#365), its ledger-window replay protection
-//! (#366) and its nullifier set (#367).
+//! (#366), its nullifier set (#367) and its per-circuit key storage (#364).
 //!
 //! The key and proofs come from `zk_verifier::testutils`, which is
 //! self-consistent but not a real trusted setup; see that module.
 
 use soroban_sdk::{
     testutils::{storage::Persistent as _, Address as _, Events, Ledger},
-    Address, BytesN, Env, Event, Vec,
+    xdr::ToXdr,
+    Address, BytesN, Env, Event, Symbol, Vec,
 };
 
 use stellarforge_common::storage::DAY_IN_LEDGERS;
 use zk_verifier::{
     testutils::{prove, public_inputs, verifying_key},
-    AdminTransferCancelled, AdminTransferProposed, AdminTransferred, ConsumerSet, DataKey,
-    ProofConsumed, VerifierError, VerifyingKeySet, ZkVerifierContract, ZkVerifierContractClient,
+    AdminTransferCancelled, AdminTransferProposed, AdminTransferred, CircuitKeyRemoved,
+    ConsumerCircuitSet, ConsumerSet, DataKey, ProofConsumed, VerifierError, VerifyingKey,
+    VerifyingKeySet, ZkVerifierContract, ZkVerifierContractClient, DEFAULT_CIRCUIT,
     MAX_PROOF_WINDOW_LEDGERS,
 };
 
@@ -480,7 +482,11 @@ fn test_set_verifying_key_rotates_the_circuit() {
     // invocation.
     assert_eq!(
         h.env.events().all(),
-        std::vec![VerifyingKeySet { ic_len: 6 }.to_xdr(&h.env, &h.contract_id)]
+        std::vec![VerifyingKeySet {
+            circuit_id: DEFAULT_CIRCUIT,
+            vk_hash: hash_of(&h.env, &vk),
+        }
+        .to_xdr(&h.env, &h.contract_id)]
     );
     assert_eq!(h.client.verifying_key(), vk);
     assert!(!h.client.verify_proof(&proof, &inputs));
@@ -509,6 +515,11 @@ fn test_admin_calls_require_the_admin() {
     let someone = Address::generate(&env);
     assert!(client.try_set_consumer(&someone, &true).is_err());
     assert!(client.try_set_verifying_key(&vk).is_err());
+    assert!(client.try_set_circuit_key(&circuit(&env), &vk).is_err());
+    assert!(client.try_remove_circuit_key(&circuit(&env)).is_err());
+    assert!(client
+        .try_set_consumer_circuit(&someone, &DEFAULT_CIRCUIT)
+        .is_err());
     assert!(client.try_propose_admin(&someone).is_err());
 }
 
@@ -576,5 +587,183 @@ fn test_cancelled_handover_cannot_be_accepted() {
     assert_eq!(
         h.client.try_cancel_admin_transfer(),
         Err(Ok(VerifierError::NoPendingAdminTransfer.into()))
+    );
+}
+
+// ─── Keys by circuit id (#364) ──────────────────────────────────────────────
+
+fn hash_of(env: &Env, vk: &VerifyingKey) -> BytesN<32> {
+    env.crypto().sha256(&vk.clone().to_xdr(env)).into()
+}
+
+/// A well-formed key that the test prover's proofs do not verify against.
+fn other_key(env: &Env) -> VerifyingKey {
+    let mut vk = verifying_key(env);
+    vk.alpha = vk.ic.get_unchecked(1);
+    vk
+}
+
+fn circuit(env: &Env) -> Symbol {
+    Symbol::new(env, "kyc_us_v1")
+}
+
+#[test]
+fn test_constructor_stores_the_default_circuit_and_emits_an_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let vk = verifying_key(&env);
+    let contract_id = env.register(ZkVerifierContract, (&admin, &vk));
+
+    assert_eq!(
+        env.events().all(),
+        std::vec![VerifyingKeySet {
+            circuit_id: DEFAULT_CIRCUIT,
+            vk_hash: hash_of(&env, &vk),
+        }
+        .to_xdr(&env, &contract_id)]
+    );
+    let client = ZkVerifierContractClient::new(&env, &contract_id);
+    assert_eq!(client.circuit_key(&DEFAULT_CIRCUIT), Some(vk));
+}
+
+#[test]
+fn test_register_and_rotate_a_circuit_key() {
+    let h = setup();
+    let id = circuit(&h.env);
+    let (proof, inputs) = h.claim(1, 1);
+    assert_eq!(h.client.circuit_key(&id), None);
+
+    let vk = verifying_key(&h.env);
+    h.client.set_circuit_key(&id, &vk);
+    assert_eq!(
+        h.env.events().all(),
+        std::vec![VerifyingKeySet {
+            circuit_id: id.clone(),
+            vk_hash: hash_of(&h.env, &vk),
+        }
+        .to_xdr(&h.env, &h.contract_id)]
+    );
+    assert!(h.client.verify_proof_for(&id, &proof, &inputs));
+
+    h.client.set_circuit_key(&id, &other_key(&h.env));
+    assert_eq!(h.client.circuit_key(&id), Some(other_key(&h.env)));
+    assert!(!h.client.verify_proof_for(&id, &proof, &inputs));
+    // Rotating one circuit leaves the others alone.
+    assert!(h.client.verify_proof(&proof, &inputs));
+}
+
+#[test]
+fn test_set_circuit_key_rejects_the_wrong_ic_length() {
+    let h = setup();
+    let mut vk = verifying_key(&h.env);
+    vk.ic.pop_back();
+    assert_eq!(
+        h.client.try_set_circuit_key(&circuit(&h.env), &vk),
+        Err(Ok(VerifierError::InvalidVerifyingKey.into()))
+    );
+}
+
+#[test]
+fn test_an_unknown_circuit_is_rejected() {
+    let h = setup();
+    let id = circuit(&h.env);
+    let (proof, inputs) = h.claim(1, 1);
+    let unknown = Err(Ok(VerifierError::UnknownCircuit.into()));
+
+    assert_eq!(
+        h.client.try_verify_proof_for(&id, &proof, &inputs),
+        Err(Ok(VerifierError::UnknownCircuit.into()))
+    );
+    assert_eq!(h.client.try_remove_circuit_key(&id), unknown);
+    assert_eq!(h.client.try_set_consumer_circuit(&h.consumer, &id), unknown);
+}
+
+#[test]
+fn test_consume_uses_the_consumers_assigned_circuit() {
+    let h = setup();
+    let id = circuit(&h.env);
+    let (proof, inputs) = h.claim(1, 2);
+    h.client.set_circuit_key(&id, &other_key(&h.env));
+    h.client.set_consumer_circuit(&h.consumer, &id);
+    assert_eq!(
+        h.env.events().all(),
+        std::vec![ConsumerCircuitSet {
+            consumer: h.consumer.clone(),
+            circuit_id: id.clone(),
+        }
+        .to_xdr(&h.env, &h.contract_id)]
+    );
+    assert_eq!(h.client.consumer_circuit(&h.consumer), id);
+
+    // The proof is good for the default circuit, not for the assigned one.
+    assert_eq!(
+        h.client
+            .try_verify_and_consume(&h.consumer, &h.subject, &proof, &inputs),
+        Err(Ok(VerifierError::InvalidProof.into()))
+    );
+
+    h.client.set_circuit_key(&id, &verifying_key(&h.env));
+    assert_eq!(h.consume(&proof, &inputs), (2, NOW + 100));
+}
+
+#[test]
+fn test_assigning_the_default_circuit_clears_the_assignment() {
+    let h = setup();
+    let id = circuit(&h.env);
+    h.client.set_circuit_key(&id, &other_key(&h.env));
+    h.client.set_consumer_circuit(&h.consumer, &id);
+    h.client.set_consumer_circuit(&h.consumer, &DEFAULT_CIRCUIT);
+
+    assert_eq!(h.client.consumer_circuit(&h.consumer), DEFAULT_CIRCUIT);
+    let (proof, inputs) = h.claim(1, 2);
+    assert_eq!(h.consume(&proof, &inputs), (2, NOW + 100));
+}
+
+#[test]
+fn test_removing_a_circuit_refuses_its_consumers() {
+    let h = setup();
+    let id = circuit(&h.env);
+    h.client.set_circuit_key(&id, &verifying_key(&h.env));
+    h.client.set_consumer_circuit(&h.consumer, &id);
+
+    h.client.remove_circuit_key(&id);
+    assert_eq!(
+        h.env.events().all(),
+        std::vec![CircuitKeyRemoved {
+            circuit_id: id.clone()
+        }
+        .to_xdr(&h.env, &h.contract_id)]
+    );
+    assert_eq!(h.client.circuit_key(&id), None);
+
+    // No fallback to the default circuit.
+    let (proof, inputs) = h.claim(1, 1);
+    assert_eq!(
+        h.client
+            .try_verify_and_consume(&h.consumer, &h.subject, &proof, &inputs),
+        Err(Ok(VerifierError::UnknownCircuit.into()))
+    );
+}
+
+#[test]
+fn test_the_default_circuit_cannot_be_removed() {
+    let h = setup();
+    assert_eq!(
+        h.client.try_remove_circuit_key(&DEFAULT_CIRCUIT),
+        Err(Ok(VerifierError::DefaultCircuitRequired.into()))
+    );
+}
+
+#[test]
+fn test_rotation_does_not_free_a_spent_nullifier() {
+    let h = setup();
+    let (proof, inputs) = h.claim(1, 1);
+    h.consume(&proof, &inputs);
+    h.client.set_verifying_key(&verifying_key(&h.env));
+    assert_eq!(
+        h.client
+            .try_verify_and_consume(&h.consumer, &h.subject, &proof, &inputs),
+        Err(Ok(VerifierError::NullifierAlreadyUsed.into()))
     );
 }

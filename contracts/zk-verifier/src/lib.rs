@@ -32,8 +32,14 @@
 //! | 4 | subject binding | [`ZkVerifierContract::binding_of`] of the address the proof is for |
 //!
 //! The provider and jurisdiction are not inputs: they are fixed inside the
-//! circuit, and so inside the verifying key. One deployment verifies one
-//! circuit.
+//! circuit, and so inside the verifying key.
+//!
+//! # Circuit keys (#364)
+//!
+//! Verifying keys are stored by circuit id. [`DEFAULT_CIRCUIT`] is set by the
+//! constructor and cannot be removed. The admin can register, rotate and
+//! remove further circuits, and decides which one each consumer's proofs are
+//! checked against. A prover never chooses the circuit that gates an action.
 //!
 //! # Proof encoding
 //!
@@ -47,8 +53,8 @@ pub mod testutils;
 
 pub use error::VerifierError;
 pub use events::{
-    AdminTransferCancelled, AdminTransferProposed, AdminTransferred, ConsumerSet, ProofConsumed,
-    VerifyingKeySet,
+    AdminTransferCancelled, AdminTransferProposed, AdminTransferred, CircuitKeyRemoved,
+    ConsumerCircuitSet, ConsumerSet, ProofConsumed, VerifyingKeySet,
 };
 
 use soroban_sdk::{
@@ -62,7 +68,10 @@ use stellarforge_common::{extend_instance, extend_persistent, storage::DAY_IN_LE
 
 const ADMIN_KEY: Symbol = symbol_short!("ADMIN");
 const PENDING_ADMIN_KEY: Symbol = symbol_short!("PADMIN");
-const VK_KEY: Symbol = symbol_short!("VK");
+
+/// Circuit id of the key given to the constructor. Consumers with no assigned
+/// circuit are checked against it.
+pub const DEFAULT_CIRCUIT: Symbol = symbol_short!("default");
 
 /// Number of public inputs a compatible circuit exposes.
 pub const NUM_PUBLIC_INPUTS: u32 = 5;
@@ -102,6 +111,11 @@ pub enum DataKey {
     /// Present once a proof with this nullifier has been consumed. The value
     /// is the proof's window end, kept for inspection.
     Nullifier(BytesN<32>),
+    /// The verifying key registered for a circuit id.
+    CircuitKey(Symbol),
+    /// The circuit a consumer's proofs are checked against, when it is not
+    /// [`DEFAULT_CIRCUIT`].
+    ConsumerCircuit(Address),
 }
 
 /// A Groth16 verifying key.
@@ -135,10 +149,8 @@ impl ZkVerifierContract {
     /// window in which the contract exists with no admin.
     pub fn __constructor(env: Env, admin: Address, vk: VerifyingKey) {
         admin.require_auth();
-        Self::validate_vk(&env, &vk);
         env.storage().instance().set(&ADMIN_KEY, &admin);
-        env.storage().instance().set(&VK_KEY, &vk);
-        extend_instance(&env);
+        Self::store_key(&env, DEFAULT_CIRCUIT, &vk);
     }
 
     /// Checks a proof against the public inputs and the current ledger,
@@ -155,12 +167,25 @@ impl ZkVerifierContract {
     /// here does not stop the same proof being used elsewhere; contracts that
     /// act on a proof must use [`ZkVerifierContract::verify_and_consume`].
     pub fn verify_proof(env: Env, proof: BytesN<256>, public_inputs: Vec<BytesN<32>>) -> bool {
+        Self::verify_proof_for(env, DEFAULT_CIRCUIT, proof, public_inputs)
+    }
+
+    /// [`ZkVerifierContract::verify_proof`] against the key registered for
+    /// `circuit_id`. Fails with [`VerifierError::UnknownCircuit`] if there is
+    /// none. Also a pure query: a `true` here authorizes nothing.
+    pub fn verify_proof_for(
+        env: Env,
+        circuit_id: Symbol,
+        proof: BytesN<256>,
+        public_inputs: Vec<BytesN<32>>,
+    ) -> bool {
+        let vk = Self::key_of(&env, circuit_id);
         let claim = Self::parse_inputs(&env, &public_inputs);
         Self::check_window(&env, &claim);
         if Self::nullifier_spent(&env, &claim.nullifier) {
             panic_with_error!(&env, VerifierError::NullifierAlreadyUsed);
         }
-        Self::pairing_holds(&env, &proof, &public_inputs)
+        Self::pairing_holds(&env, &vk, &proof, &public_inputs)
     }
 
     /// Verifies a proof for `subject` and records its nullifier, returning
@@ -175,6 +200,10 @@ impl ZkVerifierContract {
     /// The proof must also be bound to `subject`: its binding input must equal
     /// [`ZkVerifierContract::binding_of`] of that address. Without it a proof
     /// is a bearer token any party could present for their own account.
+    ///
+    /// The proof is checked against the circuit assigned to `consumer` (see
+    /// [`ZkVerifierContract::set_consumer_circuit`]). Nullifiers are shared by
+    /// all circuits and survive key rotation.
     pub fn verify_and_consume(
         env: Env,
         consumer: Address,
@@ -200,10 +229,17 @@ impl ZkVerifierContract {
         if Self::nullifier_spent(&env, &claim.nullifier) {
             panic_with_error!(&env, VerifierError::NullifierAlreadyUsed);
         }
-        if !Self::pairing_holds(&env, &proof, &public_inputs) {
+        let circuit_id = Self::consumer_circuit(env.clone(), consumer.clone());
+        let vk = Self::key_of(&env, circuit_id.clone());
+        if !Self::pairing_holds(&env, &vk, &proof, &public_inputs) {
             panic_with_error!(&env, VerifierError::InvalidProof);
         }
 
+        extend_persistent(&env, &DataKey::CircuitKey(circuit_id));
+        let assignment = DataKey::ConsumerCircuit(consumer.clone());
+        if env.storage().persistent().has(&assignment) {
+            extend_persistent(&env, &assignment);
+        }
         let key = DataKey::Nullifier(claim.nullifier.clone());
         env.storage().persistent().set(&key, &claim.window_end);
         let keep =
@@ -238,22 +274,78 @@ impl ZkVerifierContract {
         BytesN::from_array(&env, &bytes)
     }
 
-    /// The verifying key currently in force.
+    /// The verifying key of [`DEFAULT_CIRCUIT`].
     pub fn verifying_key(env: Env) -> VerifyingKey {
-        Self::vk(&env)
+        Self::key_of(&env, DEFAULT_CIRCUIT)
     }
 
-    /// Replaces the verifying key, for a circuit upgrade. Every proof made
-    /// against the old circuit stops verifying.
+    /// Rotates the key of [`DEFAULT_CIRCUIT`]. Same as
+    /// [`ZkVerifierContract::set_circuit_key`] with that id.
     pub fn set_verifying_key(env: Env, vk: VerifyingKey) {
+        Self::set_circuit_key(env, DEFAULT_CIRCUIT, vk);
+    }
+
+    /// Registers the verifying key for `circuit_id`, or rotates it if one
+    /// exists. Admin only. Proofs made against a replaced key stop verifying.
+    ///
+    /// Rotation does not reach results a consumer has already cached from
+    /// accepted proofs; see the threat model.
+    pub fn set_circuit_key(env: Env, circuit_id: Symbol, vk: VerifyingKey) {
         Self::require_admin(&env);
-        Self::validate_vk(&env, &vk);
-        env.storage().instance().set(&VK_KEY, &vk);
+        Self::store_key(&env, circuit_id, &vk);
+    }
+
+    /// Removes a circuit's key. Admin only. Consumers still assigned to it
+    /// are refused until it is registered again or they are reassigned.
+    /// [`DEFAULT_CIRCUIT`] can be rotated but not removed.
+    pub fn remove_circuit_key(env: Env, circuit_id: Symbol) {
+        Self::require_admin(&env);
+        if circuit_id == DEFAULT_CIRCUIT {
+            panic_with_error!(&env, VerifierError::DefaultCircuitRequired);
+        }
+        let key = DataKey::CircuitKey(circuit_id.clone());
+        if !env.storage().persistent().has(&key) {
+            panic_with_error!(&env, VerifierError::UnknownCircuit);
+        }
+        env.storage().persistent().remove(&key);
         extend_instance(&env);
-        events::VerifyingKeySet {
-            ic_len: vk.ic.len(),
+        events::CircuitKeyRemoved { circuit_id }.publish(&env);
+    }
+
+    /// The key registered for `circuit_id`, if any.
+    pub fn circuit_key(env: Env, circuit_id: Symbol) -> Option<VerifyingKey> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::CircuitKey(circuit_id))
+    }
+
+    /// Sets which circuit `consumer`'s proofs are checked against. Admin only.
+    /// The circuit must be registered. Passing [`DEFAULT_CIRCUIT`] clears the
+    /// assignment. Does not by itself allow the consumer to consume.
+    pub fn set_consumer_circuit(env: Env, consumer: Address, circuit_id: Symbol) {
+        Self::require_admin(&env);
+        let key = DataKey::ConsumerCircuit(consumer.clone());
+        if circuit_id == DEFAULT_CIRCUIT {
+            env.storage().persistent().remove(&key);
+        } else {
+            Self::key_of(&env, circuit_id.clone());
+            env.storage().persistent().set(&key, &circuit_id);
+            extend_persistent(&env, &key);
+        }
+        extend_instance(&env);
+        events::ConsumerCircuitSet {
+            consumer,
+            circuit_id,
         }
         .publish(&env);
+    }
+
+    /// The circuit `consumer`'s proofs are checked against.
+    pub fn consumer_circuit(env: Env, consumer: Address) -> Symbol {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ConsumerCircuit(consumer))
+            .unwrap_or(DEFAULT_CIRCUIT)
     }
 
     /// Allows or disallows `consumer` to call `verify_and_consume`.
@@ -337,17 +429,26 @@ impl ZkVerifierContract {
         Self::admin(env.clone()).require_auth();
     }
 
-    fn vk(env: &Env) -> VerifyingKey {
-        match env.storage().instance().get(&VK_KEY) {
+    fn key_of(env: &Env, circuit_id: Symbol) -> VerifyingKey {
+        match Self::circuit_key(env.clone(), circuit_id) {
             Some(vk) => vk,
-            None => panic_with_error!(env, VerifierError::NotInitialized),
+            None => panic_with_error!(env, VerifierError::UnknownCircuit),
         }
     }
 
-    fn validate_vk(env: &Env, vk: &VerifyingKey) {
+    fn store_key(env: &Env, circuit_id: Symbol, vk: &VerifyingKey) {
         if vk.ic.len() != NUM_PUBLIC_INPUTS + 1 {
             panic_with_error!(env, VerifierError::InvalidVerifyingKey);
         }
+        let key = DataKey::CircuitKey(circuit_id.clone());
+        env.storage().persistent().set(&key, vk);
+        extend_persistent(env, &key);
+        extend_instance(env);
+        events::VerifyingKeySet {
+            circuit_id,
+            vk_hash: env.crypto().sha256(&vk.clone().to_xdr(env)).into(),
+        }
+        .publish(env);
     }
 
     fn nullifier_spent(env: &Env, nullifier: &BytesN<32>) -> bool {
@@ -408,8 +509,12 @@ impl ZkVerifierContract {
     /// the pairing, which traps on a point that is not in the G2 subgroup; a
     /// proof whose `B` is garbage therefore aborts the transaction rather than
     /// returning `false`. Either way it is not accepted.
-    fn pairing_holds(env: &Env, proof: &BytesN<256>, inputs: &Vec<BytesN<32>>) -> bool {
-        let vk = Self::vk(env);
+    fn pairing_holds(
+        env: &Env,
+        vk: &VerifyingKey,
+        proof: &BytesN<256>,
+        inputs: &Vec<BytesN<32>>,
+    ) -> bool {
         let bn = env.crypto().bn254();
 
         let raw = proof.to_array();
@@ -433,14 +538,14 @@ impl ZkVerifierContract {
 
         let mut g1s: Vec<Bn254G1Affine> = Vec::new(env);
         g1s.push_back(-a);
-        g1s.push_back(Bn254G1Affine::from_bytes(vk.alpha));
+        g1s.push_back(Bn254G1Affine::from_bytes(vk.alpha.clone()));
         g1s.push_back(vk_x);
         g1s.push_back(c);
         let mut g2s: Vec<Bn254G2Affine> = Vec::new(env);
         g2s.push_back(b);
-        g2s.push_back(Bn254G2Affine::from_bytes(vk.beta));
-        g2s.push_back(Bn254G2Affine::from_bytes(vk.gamma));
-        g2s.push_back(Bn254G2Affine::from_bytes(vk.delta));
+        g2s.push_back(Bn254G2Affine::from_bytes(vk.beta.clone()));
+        g2s.push_back(Bn254G2Affine::from_bytes(vk.gamma.clone()));
+        g2s.push_back(Bn254G2Affine::from_bytes(vk.delta.clone()));
         bn.pairing_check(g1s, g2s)
     }
 
