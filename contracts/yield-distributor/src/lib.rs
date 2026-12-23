@@ -1,6 +1,6 @@
 #![no_std]
 
-//! Yield distribution contract for Stellar/Soroban RWA vaults.
+//! Yield distribution contract supporting per-distribution multi-currency SEP-41 payouts.
 
 pub mod error;
 pub mod events;
@@ -12,13 +12,10 @@ use error::YieldError;
 pub use events::{ComplianceUpdated, DistributionAnnounced, DistributionClaimed, Paused};
 use soroban_sdk::{
     contract, contractclient, contractevent, contractimpl, contracttype, panic_with_error, token,
-    Address, Env, Vec,
+    Address, Env,
 };
 use stellarforge_common::{extend_instance, extend_persistent};
 
-/// Maximum number of distribution IDs accepted in a single `claim_many` call.
-pub const MAX_CLAIM_BATCH_SIZE: u32 = 50;
-
 /// Snapshot interface implemented by share tokens (such as the StellarForge vault).
 #[contractclient(name = "ShareSnapshotClient")]
 pub trait ShareSnapshotInterface {
@@ -26,21 +23,7 @@ pub trait ShareSnapshotInterface {
     fn total_supply_at(env: Env, ledger: u32) -> i128;
 }
 
-/// Snapshot interface implemented by share tokens (such as the StellarForge vault).
-#[contractclient(name = "ShareSnapshotClient")]
-pub trait ShareSnapshotInterface {
-    fn balance_at(env: Env, owner: Address, ledger: u32) -> i128;
-    fn total_supply_at(env: Env, ledger: u32) -> i128;
-}
-
-/// Snapshot interface implemented by share tokens (such as the StellarForge vault).
-#[contractclient(name = "ShareSnapshotClient")]
-pub trait ShareSnapshotInterface {
-    /// Returns the total share supply at `ledger`.
-    fn total_supply_at(env: Env, ledger: u32) -> i128;
-}
-
-/// Metadata recorded for a single yield distribution.
+/// Metadata recorded for a single yield distribution, including its per-distribution SEP-41 `token`.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Distribution {
@@ -56,7 +39,19 @@ pub struct Distribution {
     pub total_shares_at_snapshot: i128,
 }
 
-/// Emitted when a holder claims their pro-rata share of a distribution.
+#[contractevent(topics = ["dist_ann"], data_format = "map")]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DistributionAnnounced {
+    #[topic]
+    pub id: u32,
+    #[topic]
+    pub token: Address,
+    pub share_token: Address,
+    pub total_amount: i128,
+    pub snapshot_ledger: u32,
+    pub total_shares_at_snapshot: i128,
+}
+
 #[contractevent(topics = ["dist_clm"], data_format = "map")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DistributionClaimed {
@@ -172,72 +167,121 @@ impl YieldDistributorContract {
             .unwrap_or(false)
     }
 
-    /// Claims `claimant`'s pro-rata share across a bounded list of distribution `ids`.
-    ///
-    /// Already-claimed distributions in `ids` are skipped safely (returning `0` at their
-    /// index). Reverts with [`YieldError::BatchLimitExceeded`] if `ids.len()` exceeds
-    /// [`MAX_CLAIM_BATCH_SIZE`].
-    pub fn claim_many(env: Env, ids: Vec<u32>, claimant: Address) -> Vec<i128> {
+    /// Announces a yield distribution denominated in any SEP-41 `token` (e.g. USDC, XLM, or custom asset).
+    pub fn announce_distribution(
+        env: Env,
+        token: Address,
+        amount: i128,
+        snapshot_ledger: u32,
+        share_token: Address,
+    ) -> u32 {
+        if Self::paused(env.clone()) {
+            panic_with_error!(&env, YieldError::ContractPaused);
+        }
+        let admin = Self::admin(env.clone());
+        admin.require_auth();
+        if amount <= 0 {
+            panic_with_error!(&env, YieldError::InvalidAmount);
+        }
+        if snapshot_ledger > env.ledger().sequence() {
+            panic_with_error!(&env, YieldError::SnapshotLedgerNotClosed);
+        }
+
+        let snapshot_client = ShareSnapshotClient::new(&env, &share_token);
+        let total_shares_at_snapshot = snapshot_client.total_supply_at(&snapshot_ledger);
+        if total_shares_at_snapshot <= 0 {
+            panic_with_error!(&env, YieldError::ZeroSharesAtSnapshot);
+        }
+
+        let token_client = token::TokenClient::new(&env, &token);
+        token_client.transfer(&admin, env.current_contract_address(), &amount);
+
+        let next_id = Self::distribution_count(env.clone())
+            .checked_add(1)
+            .unwrap_or_else(|| panic_with_error!(&env, YieldError::Overflow));
+
+        let dist = Distribution {
+            id: next_id,
+            token: token.clone(),
+            total_amount: amount,
+            snapshot_ledger,
+            share_token: share_token.clone(),
+            total_shares_at_snapshot,
+        };
+
+        let dist_key = DataKey::Distribution(next_id);
+        env.storage().persistent().set(&dist_key, &dist);
+        extend_persistent(&env, &dist_key);
+        env.storage()
+            .instance()
+            .set(&DataKey::DistributionCount, &next_id);
+        extend_instance(&env);
+
+        DistributionAnnounced {
+            id: next_id,
+            token,
+            share_token,
+            total_amount: amount,
+            snapshot_ledger,
+            total_shares_at_snapshot,
+        }
+        .publish(&env);
+
+        next_id
+    }
+
+    /// Claims `claimant`'s pro-rata payout in the SEP-41 token recorded for distribution `id`.
+    pub fn claim(env: Env, id: u32, claimant: Address) -> i128 {
         if Self::paused(env.clone()) {
             panic_with_error!(&env, YieldError::ContractPaused);
         }
         claimant.require_auth();
 
-        if ids.len() > MAX_CLAIM_BATCH_SIZE {
-            panic_with_error!(&env, YieldError::BatchLimitExceeded);
+        let claimed_key = DataKey::Claimed(id, claimant.clone());
+        if env
+            .storage()
+            .persistent()
+            .get(&claimed_key)
+            .unwrap_or(false)
+        {
+            panic_with_error!(&env, YieldError::AlreadyClaimed);
         }
 
-        let mut payouts = Vec::new(&env);
-        for id in ids.iter() {
-            let claimed_key = DataKey::Claimed(id, claimant.clone());
-            if env
-                .storage()
-                .persistent()
-                .get(&claimed_key)
-                .unwrap_or(false)
-            {
-                payouts.push_back(0);
-                continue;
-            }
+        let dist: Distribution = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Distribution(id))
+            .unwrap_or_else(|| panic_with_error!(&env, YieldError::DistributionNotFound));
 
-            let dist: Distribution = env
-                .storage()
-                .persistent()
-                .get(&DataKey::Distribution(id))
-                .unwrap_or_else(|| panic_with_error!(&env, YieldError::DistributionNotFound));
+        let snapshot_client = ShareSnapshotClient::new(&env, &dist.share_token);
+        let holder_shares = snapshot_client.balance_at(&claimant, &dist.snapshot_ledger);
 
-            let snapshot_client = ShareSnapshotClient::new(&env, &dist.share_token);
-            let holder_shares = snapshot_client.balance_at(&claimant, &dist.snapshot_ledger);
+        let payout = if holder_shares <= 0 {
+            0
+        } else {
+            holder_shares
+                .checked_mul(dist.total_amount)
+                .unwrap_or_else(|| panic_with_error!(&env, YieldError::Overflow))
+                / dist.total_shares_at_snapshot
+        };
 
-            let payout = if holder_shares <= 0 {
-                0
-            } else {
-                holder_shares
-                    .checked_mul(dist.total_amount)
-                    .unwrap_or_else(|| panic_with_error!(&env, YieldError::Overflow))
-                    / dist.total_shares_at_snapshot
-            };
+        env.storage().persistent().set(&claimed_key, &true);
+        extend_persistent(&env, &claimed_key);
 
-            env.storage().persistent().set(&claimed_key, &true);
-            extend_persistent(&env, &claimed_key);
-
-            if payout > 0 {
-                let token_client = token::TokenClient::new(&env, &dist.token);
-                token_client.transfer(&env.current_contract_address(), &claimant, &payout);
-            }
-
-            DistributionClaimed {
-                id,
-                claimant: claimant.clone(),
-                token: dist.token,
-                amount: payout,
-            }
-            .publish(&env);
-
-            payouts.push_back(payout);
+        if payout > 0 {
+            let token_client = token::TokenClient::new(&env, &dist.token);
+            token_client.transfer(&env.current_contract_address(), &claimant, &payout);
         }
+
+        DistributionClaimed {
+            id,
+            claimant,
+            token: dist.token,
+            amount: payout,
+        }
+        .publish(&env);
 
         extend_instance(&env);
-        payouts
+        payout
     }
 }
