@@ -458,6 +458,22 @@ fn test_consume_requires_the_consumers_authorization() {
 // ─── Configuration and admin ────────────────────────────────────────────────
 
 #[test]
+fn test_constructor_stores_the_admin_and_verifying_key() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let vk = verifying_key(&env);
+    let client =
+        ZkVerifierContractClient::new(&env, &env.register(ZkVerifierContract, (&admin, &vk)));
+
+    assert_eq!(client.admin(), admin);
+    assert_eq!(client.verifying_key(), vk);
+    assert_eq!(client.pending_admin(), None);
+    // No address may consume proofs until the admin allows it.
+    assert!(!client.is_consumer(&admin));
+}
+
+#[test]
 #[should_panic(expected = "Error(Contract, #2)")]
 fn test_constructor_rejects_a_key_with_the_wrong_ic_length() {
     let env = Env::default();

@@ -1,0 +1,36 @@
+name: ZK Prover CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths: &zk-paths
+      - "tools/zk-prover/**"
+      - "docs/zk/**"
+      - ".github/workflows/zk-prover-ci.yml"
+  pull_request:
+    branches: [main, develop]
+    paths: *zk-paths
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Circuit and prover tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.13"
+          cache: "npm"
+          cache-dependency-path: tools/zk-prover/package-lock.json
+
+      - name: Install dependencies
+        working-directory: tools/zk-prover
+        run: npm ci
+
+      - name: Test
+        working-directory: tools/zk-prover
+        run: npm test

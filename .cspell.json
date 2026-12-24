@@ -48,6 +48,12 @@
     "unreviewed",
     "workstream",
     "timelock",
+    "Groth",
+    "Circom",
+    "circomlib",
+    "snarkjs",
+    "Jubjub",
+    "forgeable"
     "Ciobotaru",
     "Groth",
     "snarkjs",
