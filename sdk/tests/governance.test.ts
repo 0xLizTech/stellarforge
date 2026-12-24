@@ -498,3 +498,110 @@ describe("GovernanceClient write submission", () => {
     );
   });
 });
+
+describe("GovernanceClient.queuedAt", () => {
+  it("decodes a ledger sequence when queued", async () => {
+    stubSimulation(succeeds(u32(900_100)));
+    await expect(new GovernanceClient(govConfig).queuedAt(1n)).resolves.toBe(900_100);
+  });
+
+  it("decodes null when not queued", async () => {
+    stubSimulation(succeeds(none()));
+    await expect(new GovernanceClient(govConfig).queuedAt(1n)).resolves.toBeNull();
+  });
+});
+
+describe("GovernanceClient.guardian", () => {
+  it("decodes an address when a guardian is configured", async () => {
+    stubSimulation(succeeds(addr(HOLDER)));
+    await expect(new GovernanceClient(govConfig).guardian()).resolves.toBe(HOLDER);
+  });
+
+  it("decodes null when no guardian is configured", async () => {
+    stubSimulation(succeeds(none()));
+    await expect(new GovernanceClient(govConfig).guardian()).resolves.toBeNull();
+  });
+});
+
+describe("GovernanceClient.isTargetAllowed", () => {
+  it("decodes true when the target/function pair is allowed", async () => {
+    stubSimulation(succeeds(bool(true)));
+    await expect(
+      new GovernanceClient(govConfig).isTargetAllowed(HOLDER, "set_quorum"),
+    ).resolves.toBe(true);
+  });
+
+  it("decodes false (unconfigured means off) when not allowed", async () => {
+    stubSimulation(succeeds(bool(false)));
+    await expect(
+      new GovernanceClient(govConfig).isTargetAllowed(HOLDER, "set_quorum"),
+    ).resolves.toBe(false);
+  });
+});
+
+describe("GovernanceClient execution write builders", () => {
+  it.each([
+    {
+      name: "queue_proposal",
+      source: HOLDER,
+      build: (c: GovernanceClient) => c.buildQueueProposalTx(HOLDER, 1n),
+      expected: { fn: "queue_proposal", args: [1n] },
+    },
+    {
+      name: "execute_proposal",
+      source: HOLDER,
+      build: (c: GovernanceClient) => c.buildExecuteProposalTx(HOLDER, 1n),
+      expected: { fn: "execute_proposal", args: [1n] },
+    },
+    {
+      // cancel_queued requires the guardian's own authorization, unlike
+      // queue/execute which anyone may call, so the guardian is both the
+      // source and the (address) argument.
+      name: "cancel_queued",
+      source: PROPOSER,
+      build: (c: GovernanceClient) => c.buildCancelQueuedTx(PROPOSER, 1n),
+      expected: { fn: "cancel_queued", args: [PROPOSER, 1n] },
+    },
+  ])("$name builds the expected invocation sourced from $source", async ({ source, build, expected }) => {
+    stubWritePath();
+    const tx = await build(new GovernanceClient(govConfig));
+    expect(builtInvocation(tx)).toEqual(expected);
+    expect(tx.source).toBe(source);
+  });
+});
+
+describe("GovernanceClient execution write submission", () => {
+  it.each([
+    { name: "queueProposal", call: (c: GovernanceClient) => c.queueProposal(PROPOSER, 1n) },
+    { name: "executeProposal", call: (c: GovernanceClient) => c.executeProposal(PROPOSER, 1n) },
+    { name: "cancelQueued", call: (c: GovernanceClient) => c.cancelQueued(PROPOSER, 1n) },
+  ])("$name reports the settled transaction", async ({ call }) => {
+    stubWritePath();
+    await expect(call(new GovernanceClient(signerConfig))).resolves.toEqual({
+      hash: SUBMITTED_HASH,
+      ledger: 42,
+    });
+  });
+
+  it("cancelQueued refuses when the signer is not the guardian source", async () => {
+    const stubs = stubWritePath();
+    const wrong = configWith({ governance: GOVERNANCE_ID }, OTHER_KP.secret());
+    await expect(new GovernanceClient(wrong).cancelQueued(PROPOSER, 1n)).rejects.toThrow(
+      /must be authorized by/,
+    );
+    expect(stubs.send).not.toHaveBeenCalled();
+  });
+
+  it("executeProposal throws when the transaction settles as FAILED", async () => {
+    stubWritePath({
+      poll: {
+        status: rpc.Api.GetTransactionStatus.FAILED,
+        txHash: SUBMITTED_HASH,
+        ledger: 42,
+      },
+    });
+    await expect(new GovernanceClient(signerConfig).executeProposal(PROPOSER, 1n)).rejects.toThrow(
+      /did not succeed: FAILED/,
+    );
+  });
+});
