@@ -61,6 +61,7 @@ export class InvalidAddressError extends Error {
   readonly address: string;
   readonly parameterName?: string | undefined;
 
+  /** Creates the error for a rejected address. */
   constructor(address: string, parameterName?: string) {
     super(
       `Invalid Stellar address "${address}"${parameterName ? ` for parameter "${parameterName}"` : ""}. Expected a valid G, C, or M address.`,
@@ -90,6 +91,7 @@ export class ContractError extends Error {
   /** Original error string returned by the RPC or host, when available. */
   readonly rawError?: string;
 
+  /** Creates a typed contract error from a decoded discriminant. */
   constructor(
     className: string,
     contract: string,
@@ -176,6 +178,7 @@ const RWA_ASSET_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class RwaAssetError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "RwaAssetError",
@@ -202,6 +205,8 @@ export enum ComplianceErrorCode {
   ContractPaused = 6,
   BatchTooLarge = 7,
   NoPendingAdminTransfer = 8,
+  ZkVerifierNotSet = 9,
+  InvalidZkLevel = 10,
 }
 
 const COMPLIANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
@@ -213,6 +218,8 @@ const COMPLIANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
   [ComplianceErrorCode.ContractPaused]: "ContractPaused",
   [ComplianceErrorCode.BatchTooLarge]: "BatchTooLarge",
   [ComplianceErrorCode.NoPendingAdminTransfer]: "NoPendingAdminTransfer",
+  [ComplianceErrorCode.ZkVerifierNotSet]: "ZkVerifierNotSet",
+  [ComplianceErrorCode.InvalidZkLevel]: "InvalidZkLevel",
 };
 
 /**
@@ -220,6 +227,7 @@ const COMPLIANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class ComplianceError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "ComplianceError",
@@ -262,6 +270,7 @@ const REGISTRY_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class RegistryError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "RegistryError",
@@ -328,6 +337,7 @@ const GOVERNANCE_ERROR_NAMES: Readonly<Record<number, string>> = {
  * error code.
  */
 export class GovernanceError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "GovernanceError",
@@ -386,6 +396,7 @@ const ORACLE_ADAPTER_ERROR_NAMES: Readonly<Record<number, string>> = {
  * contract error code.
  */
 export class OracleAdapterError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "OracleAdapterError",
@@ -466,12 +477,70 @@ const VAULT_CONTRACT_ERROR_NAMES: Readonly<Record<number, string>> = {
  * code.
  */
 export class VaultContractError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
   constructor(code: number, rawError?: string) {
     super(
       "VaultContractError",
       "vault",
       code,
       VAULT_CONTRACT_ERROR_NAMES[code] ?? "Unknown",
+      rawError,
+    );
+  }
+}
+
+// ── ZK Verifier ───────────────────────────────────────────────────────────────
+
+/**
+ * Contract error discriminants matching `VerifierError` in
+ * `contracts/zk-verifier/src/error.rs`.
+ */
+export enum ZkVerifierErrorCode {
+  NotInitialized = 1,
+  InvalidVerifyingKey = 2,
+  MalformedInput = 3,
+  MalformedProof = 4,
+  InvalidWindow = 5,
+  ProofNotYetValid = 6,
+  ProofExpired = 7,
+  NullifierAlreadyUsed = 8,
+  InvalidProof = 9,
+  SubjectMismatch = 10,
+  UnauthorizedConsumer = 11,
+  NoPendingAdminTransfer = 12,
+  UnknownCircuit = 13,
+  DefaultCircuitRequired = 14,
+}
+
+const ZK_VERIFIER_ERROR_NAMES: Readonly<Record<number, string>> = {
+  [ZkVerifierErrorCode.NotInitialized]: "NotInitialized",
+  [ZkVerifierErrorCode.InvalidVerifyingKey]: "InvalidVerifyingKey",
+  [ZkVerifierErrorCode.MalformedInput]: "MalformedInput",
+  [ZkVerifierErrorCode.MalformedProof]: "MalformedProof",
+  [ZkVerifierErrorCode.InvalidWindow]: "InvalidWindow",
+  [ZkVerifierErrorCode.ProofNotYetValid]: "ProofNotYetValid",
+  [ZkVerifierErrorCode.ProofExpired]: "ProofExpired",
+  [ZkVerifierErrorCode.NullifierAlreadyUsed]: "NullifierAlreadyUsed",
+  [ZkVerifierErrorCode.InvalidProof]: "InvalidProof",
+  [ZkVerifierErrorCode.SubjectMismatch]: "SubjectMismatch",
+  [ZkVerifierErrorCode.UnauthorizedConsumer]: "UnauthorizedConsumer",
+  [ZkVerifierErrorCode.NoPendingAdminTransfer]: "NoPendingAdminTransfer",
+  [ZkVerifierErrorCode.UnknownCircuit]: "UnknownCircuit",
+  [ZkVerifierErrorCode.DefaultCircuitRequired]: "DefaultCircuitRequired",
+};
+
+/**
+ * Typed error raised when a `zk-verifier` contract call fails with a contract
+ * error code.
+ */
+export class ZkVerifierError extends ContractError {
+  /** Wraps a contract discriminant, keeping the raw RPC error. */
+  constructor(code: number, rawError?: string) {
+    super(
+      "ZkVerifierError",
+      "zk-verifier",
+      code,
+      ZK_VERIFIER_ERROR_NAMES[code] ?? "Unknown",
       rawError,
     );
   }
@@ -518,6 +587,8 @@ export function mapContractError(
       return new OracleAdapterError(code, rawError);
     case "vault":
       return new VaultContractError(code, rawError);
+    case "zkVerifier":
+      return new ZkVerifierError(code, rawError);
     default:
       return new ContractError("ContractError", configKey, code, "Unknown", rawError);
   }

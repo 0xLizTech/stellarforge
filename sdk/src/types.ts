@@ -64,8 +64,17 @@ export interface ContractAddresses {
   vault?: string;
   oracleAdapter?: string;
   yieldDistributor?: string;
+  zkVerifier?: string;
 }
 
+/** A compliance status cached from an accepted ZK proof. */
+export interface ZkStatus {
+  level: number;
+  /** Last ledger sequence, inclusive, that the status holds for. */
+  expiresLedger: number;
+}
+
+/** Timing and outcome of one read-only contract call. */
 export interface TelemetryData {
   method: string;
   durationMs: number;
@@ -73,6 +82,7 @@ export interface TelemetryData {
   error?: unknown;
 }
 
+/** Receives telemetry for each read-only contract call. */
 export type TelemetryHook = (data: TelemetryData) => void;
 
 /** Complete shared configuration for StellarForge contract clients. */
@@ -84,6 +94,7 @@ export interface Signer {
   signTransaction(transaction: Transaction, networkPassphrase: string): Promise<Transaction>;
 }
 
+/** Connection settings and contract addresses shared by every client. */
 export interface StellarForgeConfig extends NetworkConfig {
   contracts: ContractAddresses;
   /** Preferred transaction signer. Use `signerSecret` only for legacy server-side configurations. */

@@ -219,6 +219,7 @@ if (isValidMuxedAddress(to)) {
 | `GovernanceClient` | `governance` | Proposals and voting — **see the warning below** |
 | `VaultClient` | `vault` | Real estate / RWA share vault: config, balances, previews (`previewDeposit`/`previewRedeem`), historical checkpoints (`balanceAt`/`totalSupplyAt`/`checkpointCount`/`supplyCheckpointCount`), NAV, admin (`setPaused`/`setOracles`/`transferAdmin`), sponsored deposits/redeems, typed errors (`VaultErrorCode`/`parseVaultError`), and event decoders |
 | `OracleAdapterClient` | `oracle-adapter` | SEP-40 NAV feed — **see [Oracle adapter](#oracle-adapter)** |
+| `ZkVerifierClient` | `zk-verifier` | Groth16 proof checks, see [Zero-knowledge proofs](#zero-knowledge-proofs) |
 
 ## Vault & Auth-Tree Verification
 
@@ -351,6 +352,35 @@ bypasses the deviation limit. Assets encode as the SEP-40 tuple variants
 The `stellarforge-nav-reporter` CLI that signs appraisals and submits sponsored
 reports is tracked separately under #62 and is not part of this package yet.
 
+## Zero-knowledge proofs
+
+A holder proves their verification level without revealing identity by
+submitting a Groth16 proof to `compliance`, which checks it with `zk-verifier`.
+
+```ts
+import { ComplianceClient, encodeZkProof, TESTNET_CONFIG } from "@stellarforge-protocol/sdk";
+
+const compliance = new ComplianceClient({
+  ...TESTNET_CONFIG,
+  contracts: { compliance: COMPLIANCE_ID, zkVerifier: VERIFIER_ID },
+  signer,
+});
+
+// `proof` and `publicSignals` are snarkjs's proof.json and public.json.
+await compliance.submitZkProof(signer.publicKey, encodeZkProof(proof, publicSignals));
+await compliance.isCompliantZk(signer.publicKey, 2); // true until the proof's window closes
+```
+
+- `buildSponsoredSubmitZkProofTx` lets another account pay the fee.
+- `zkSubjectBinding(address)` computes the fifth public input offline.
+- `ZkVerifierClient` covers the verifier itself: `verifyProof` (a query that
+  authorizes nothing), nullifier and consumer reads, and key administration.
+- A refused proof throws `ZkVerifierError`, for example `ProofExpired` or
+  `NullifierAlreadyUsed`. Set `contracts.zkVerifier` so the SDK can tell these
+  from compliance errors without an extra read. This relies on the RPC
+  including diagnostic events in the simulation error; without them the error
+  is reported as a `ComplianceError` with the verifier's code.
+
 ## Sponsored writes
 
 One account can source and pay for a write while another address only
@@ -449,6 +479,7 @@ Available export paths:
 - `@stellarforge-protocol/sdk/registry` (`RegistryClient`, types)
 - `@stellarforge-protocol/sdk/vault` (`VaultClient`, pure helpers, event decoders)
 - `@stellarforge-protocol/sdk/oracle` (`OracleAdapterClient`, pure helpers, codecs)
+- `@stellarforge-protocol/sdk/zk` (`ZkVerifierClient`, proof and key encoders)
 - `@stellarforge-protocol/sdk/sponsored` (sponsored write auth entry helpers)
 - `@stellarforge-protocol/sdk/errors` (structured error classes)
 - `@stellarforge-protocol/sdk/types` (type definitions and network configurations)

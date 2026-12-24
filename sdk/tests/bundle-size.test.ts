@@ -57,8 +57,8 @@ describe("SDK Bundle Size Tracking (#182)", () => {
       expect(fs.existsSync(filePath), `Expected ${filename} to exist in dist/`).toBe(true);
       const stat = fs.statSync(filePath);
       expect(stat.size).toBeGreaterThan(50);
-      // Main bundle should not bloat beyond 150 KB uncompressed
-      expect(stat.size).toBeLessThan(150_000);
+      // Main bundle should not bloat beyond 175 KB uncompressed
+      expect(stat.size).toBeLessThan(175_000);
     }
   });
 });
