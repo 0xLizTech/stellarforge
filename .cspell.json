@@ -47,6 +47,22 @@
     "fractionalization",
     "unreviewed",
     "workstream",
-    "timelock"
+    "timelock",
+    "Ciobotaru",
+    "Groth",
+    "snarkjs",
+    "ptau",
+    "powersoftau",
+    "verificationkey",
+    "forgeable",
+    "IRTF",
+    "Nethermind",
+    "Bowe",
+    "Gabizon",
+    "Miers",
+    "IACR",
+    "Barretenberg",
+    "OPRF",
+    "ultrahonk"
   ]
 }
