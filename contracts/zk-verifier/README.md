@@ -25,8 +25,16 @@ big-endian BN254 scalar-field element strictly below the field modulus:
 
 The proof is 256 bytes: `A` (G1, 64) then `B` (G2, 128) then `C` (G1, 64),
 in the BN254 host-function encoding. Provider and jurisdiction are fixed
-inside the circuit, hence the verifying key: one deployment verifies one
-circuit.
+inside the circuit, hence the verifying key.
+
+## Circuit keys
+
+Keys are stored by circuit id. The constructor registers `default`, which can
+be rotated but not removed. The admin may register further circuits and assign
+one to each consumer; an unassigned consumer uses `default`. See
+[ADR-009](../../docs/architecture/009-zk-verifying-key-registry.md). Before a
+key holds real value, follow the
+[trusted setup plan](../../docs/zk/trusted-setup-plan.md).
 
 The repository's circuit for this layout is described in
 [`docs/zk/kyc-circuit.md`](../../docs/zk/kyc-circuit.md), and
@@ -42,7 +50,12 @@ The repository's circuit for this layout is described in
 | `is_nullifier_used(nullifier)` | none | Whether a proof with this nullifier was consumed |
 | `binding_of(subject)` | none | The value a circuit must expose as input 4 for `subject` |
 | `verifying_key()` | none | The key in force |
-| `set_verifying_key(vk)` | admin | Replace the key (circuit upgrade). Invalidates proofs of the old circuit |
+| `set_verifying_key(vk)` | admin | Rotate the `default` key. Invalidates proofs of the old key |
+| `set_circuit_key(circuit_id, vk)` | admin | Register or rotate the key of a circuit |
+| `remove_circuit_key(circuit_id)` | admin | Remove a circuit other than `default`. Its consumers are refused |
+| `circuit_key(circuit_id)` | none | The key registered for a circuit, if any |
+| `verify_proof_for(circuit_id, proof, public_inputs)` | none | `verify_proof` against a named circuit |
+| `set_consumer_circuit(consumer, circuit_id)` / `consumer_circuit(consumer)` | admin / none | Which circuit a consumer's proofs are checked against |
 | `set_consumer(consumer, allowed)` / `is_consumer(consumer)` | admin / none | Manage who may call `verify_and_consume` |
 | `propose_admin` / `accept_admin` / `cancel_admin_transfer` / `pending_admin` / `admin` | | Two-step admin handover |
 
@@ -62,6 +75,8 @@ The repository's circuit for this layout is described in
 | 10 | `SubjectMismatch` | The proof is bound to a different address |
 | 11 | `UnauthorizedConsumer` | The caller is not an allowed consumer |
 | 12 | `NoPendingAdminTransfer` | `accept_admin`/`cancel_admin_transfer` with nothing proposed |
+| 13 | `UnknownCircuit` | No key is registered for the circuit id |
+| 14 | `DefaultCircuitRequired` | Attempt to remove the `default` circuit |
 
 Discriminants are frozen once deployed (ADR-003): new variants are appended.
 
@@ -70,7 +85,9 @@ Discriminants are frozen once deployed (ADR-003): new variants are appended.
 | Event | Published by |
 |---|---|
 | `ProofConsumed` | `verify_and_consume`: nullifier (topic), consumer, level, expiry ledger |
-| `VerifyingKeySet` | `set_verifying_key` |
+| `VerifyingKeySet` | constructor, `set_circuit_key`, `set_verifying_key`: circuit id (topic), key hash |
+| `CircuitKeyRemoved` | `remove_circuit_key` |
+| `ConsumerCircuitSet` | `set_consumer_circuit` |
 | `ConsumerSet` | `set_consumer` |
 | `AdminTransferProposed`, `AdminTransferred`, `AdminTransferCancelled` | the admin handover entry points |
 

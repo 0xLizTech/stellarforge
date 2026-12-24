@@ -54,5 +54,21 @@
     "snarkjs",
     "Jubjub",
     "forgeable"
+    "Ciobotaru",
+    "Groth",
+    "snarkjs",
+    "ptau",
+    "powersoftau",
+    "verificationkey",
+    "forgeable",
+    "IRTF",
+    "Nethermind",
+    "Bowe",
+    "Gabizon",
+    "Miers",
+    "IACR",
+    "Barretenberg",
+    "OPRF",
+    "ultrahonk"
   ]
 }

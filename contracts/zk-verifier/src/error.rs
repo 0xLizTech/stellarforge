@@ -40,4 +40,8 @@ pub enum VerifierError {
     /// `accept_admin` or `cancel_admin_transfer` was called with no transfer
     /// pending.
     NoPendingAdminTransfer = 12,
+    /// No verifying key is registered for the circuit id.
+    UnknownCircuit = 13,
+    /// The default circuit's key cannot be removed, only rotated.
+    DefaultCircuitRequired = 14,
 }
